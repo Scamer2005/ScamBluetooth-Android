@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ScamBluetooth</string>
+    <string name="notification_channel_name">ScamBluetooth Audio-Routing</string>
+    <string name="notification_channel_desc">Status der Hintergrund-Audioübertragung und Bluetooth-Überwachung</string>
+</resources>

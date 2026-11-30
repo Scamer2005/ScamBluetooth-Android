@@ -1,0 +1,6 @@
+{
+  "name": "ScamBluetooth",
+  "description": "Native Android Bluetooth-Audio-Redirector & Converter (Kotlin, Jetpack Compose, C++ Oboe/AAudio)",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
