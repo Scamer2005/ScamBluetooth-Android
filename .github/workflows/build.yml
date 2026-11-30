@@ -1,0 +1,69 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # nötig für das GitHub-Release bei Tags
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1"
+
+      # Das Projekt enthält keinen Gradle-Wrapper -> Gradle 8.9 (passend zu AGP 8.7.3) installieren
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # Die mitgelieferte local.properties zeigt auf /opt/android-sdk und würde den Build brechen
+      - name: local.properties für den Runner setzen
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Unit-Tests + Debug-APK bauen
+        run: >
+          gradle testDebugUnitTest assembleDebug
+          --stacktrace --no-daemon
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          -Dorg.gradle.workers.max=2
+
+      - name: APK hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScamBluetooth-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Testberichte hochladen (bei Fehler)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: android/app/build/reports/
+          if-no-files-found: ignore
+
+      - name: GitHub-Release erstellen (nur bei Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: android/app/build/outputs/apk/debug/*.apk
+          
