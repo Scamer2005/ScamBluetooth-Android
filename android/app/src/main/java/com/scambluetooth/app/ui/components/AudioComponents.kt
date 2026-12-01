@@ -23,19 +23,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SettingsInputComponent
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -67,15 +67,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.scambluetooth.app.model.AppBridgeState
+import com.scambluetooth.app.model.AppBridgeStatus
 import com.scambluetooth.app.model.AudioEndpoint
 import com.scambluetooth.app.model.AudioTelemetry
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.EndpointDirection
 import com.scambluetooth.app.model.EndpointKind
-import com.scambluetooth.app.model.OsProfileSupportState
 import com.scambluetooth.app.model.PermissionStatus
+import com.scambluetooth.app.model.RoleAvailability
 import com.scambluetooth.app.model.RoutingMode
 import com.scambluetooth.app.model.ServiceStatus
-import com.scambluetooth.app.model.SppBridgeState
 import com.scambluetooth.app.model.VirtualIdentityStatus
 import com.scambluetooth.app.ui.theme.ScamColors
 import com.scambluetooth.app.ui.theme.TabularNumberStyle
@@ -87,54 +89,55 @@ fun ModeSelectorCard(
     onModeSelected: (RoutingMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val rows = remember { RoutingMode.entries.chunked(2) }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = ScamColors.SurfaceGraphite,
         border = BorderStroke(1.dp, ScamColors.BorderSubtle)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "BETRIEBSMODUS",
                 style = MaterialTheme.typography.labelMedium,
                 color = ScamColors.TextSecondary
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                RoutingMode.entries.forEach { mode ->
-                    val selected = mode == selectedMode
-                    val bgColor by animateColorAsState(
-                        targetValue = if (selected) ScamColors.ElectricBlue else ScamColors.SurfaceElevated,
-                        animationSpec = tween(180),
-                        label = "mode_bg"
-                    )
-                    val borderColor = if (selected) ScamColors.ElectricBlue else ScamColors.BorderSubtle
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(bgColor)
-                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                            .clickable { onModeSelected(mode) }
-                            .padding(vertical = 12.dp, horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = mode.shortTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) Color.White else ScamColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+            rows.forEach { rowModes ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowModes.forEach { mode ->
+                        val selected = mode == selectedMode
+                        val bgColor by animateColorAsState(
+                            targetValue = if (selected) ScamColors.ElectricBlue else ScamColors.SurfaceElevated,
+                            animationSpec = tween(180),
+                            label = "mode_bg"
                         )
+                        val borderColor = if (selected) ScamColors.ElectricBlue else ScamColors.BorderSubtle
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(bgColor)
+                                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                .clickable { onModeSelected(mode) }
+                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.shortTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else ScamColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = selectedMode.description,
                 style = MaterialTheme.typography.bodySmall,
@@ -239,7 +242,7 @@ fun EndpointSelectorCard(
                     Icon(
                         imageVector = endpointIcon(selectedEndpoint, direction),
                         contentDescription = null,
-                        tint = if (selectedEndpoint?.isBluetooth == true) {
+                        tint = if (selectedEndpoint?.isBluetooth == true || selectedEndpoint?.isAppBridge == true) {
                             ScamColors.ElectricBlue
                         } else {
                             ScamColors.TextPrimary
@@ -350,9 +353,9 @@ private fun EndpointPickerBottomSheet(
                                     color = if (isSelectable) ScamColors.TextPrimary else ScamColors.TextMuted,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (ep.isOwnVirtualIdentity) {
+                                if (ep.isAppBridge) {
                                     StatusBadge(
-                                        label = "Virtuelle ID",
+                                        label = "RFCOMM Bridge",
                                         color = ScamColors.ElectricBlue,
                                         backgroundColor = ScamColors.ElectricBlueSoft
                                     )
@@ -384,19 +387,192 @@ private fun EndpointPickerBottomSheet(
 }
 
 @Composable
-fun VirtualIdentitiesCard(
-    speaker: VirtualIdentityStatus,
-    microphone: VirtualIdentityStatus,
+fun AppToAppBridgeCard(
+    bridgeStatus: AppBridgeStatus,
     pairedDevices: List<BluetoothDevice>,
-    onToggleSpeaker: (Boolean) -> Unit,
-    onToggleMicrophone: (Boolean) -> Unit,
-    onConnectSpeakerPeer: (BluetoothDevice) -> Unit,
-    onConnectMicrophonePeer: (BluetoothDevice) -> Unit,
+    onDirectionChanged: (BridgeDirection) -> Unit,
+    onToggleListening: (Boolean) -> Unit,
+    onConnectPeer: (BluetoothDevice) -> Unit,
     onRequestDiscoverable: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var peerPickerForSpeaker by remember { mutableStateOf<Boolean?>(null) }
+    var showPeerPicker by remember { mutableStateOf(false) }
 
+    val stateColor = when (bridgeStatus.state) {
+        AppBridgeState.CONNECTED -> ScamColors.ActiveGreen
+        AppBridgeState.LISTENING, AppBridgeState.CONNECTING -> ScamColors.ElectricBlue
+        AppBridgeState.RECONNECTING -> ScamColors.WarningAmber
+        AppBridgeState.ERROR -> ScamColors.ErrorRed
+        AppBridgeState.INACTIVE -> ScamColors.TextMuted
+    }
+    val stateBg = when (bridgeStatus.state) {
+        AppBridgeState.CONNECTED -> ScamColors.ActiveGreenSoft
+        AppBridgeState.LISTENING, AppBridgeState.CONNECTING -> ScamColors.ElectricBlueSoft
+        AppBridgeState.RECONNECTING -> ScamColors.WarningAmberSoft
+        AppBridgeState.ERROR -> ScamColors.ErrorRedSoft
+        AppBridgeState.INACTIVE -> ScamColors.SurfaceElevated
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = ScamColors.SurfaceGraphite,
+        border = BorderStroke(1.dp, ScamColors.ElectricBlue.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "APP-TO-APP-BRIDGE (RFCOMM)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ScamColors.ElectricBlue
+                    )
+                    Text(
+                        text = "Verbindung zwischen zwei ScamBluetooth-Installationen",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScamColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = bridgeStatus.enabled,
+                    onCheckedChange = onToggleListening,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = ScamColors.ElectricBlue,
+                        uncheckedThumbColor = ScamColors.TextSecondary,
+                        uncheckedTrackColor = ScamColors.SurfaceElevated
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusBadge(
+                    label = if (bridgeStatus.state == AppBridgeState.CONNECTED && bridgeStatus.connectedPeerName != null) {
+                        "Verbunden: ${bridgeStatus.connectedPeerName}"
+                    } else {
+                        bridgeStatus.state.label
+                    },
+                    color = stateColor,
+                    backgroundColor = stateBg
+                )
+                StatusBadge(
+                    label = "Kein A2DP/HFP-Profil",
+                    color = ScamColors.TextSecondary,
+                    backgroundColor = ScamColors.SurfaceElevated
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BridgeDirection.entries.forEach { dir ->
+                    val selected = dir == bridgeStatus.direction
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) ScamColors.ElectricBlueSoft else ScamColors.SurfaceElevated)
+                            .border(
+                                1.dp,
+                                if (selected) ScamColors.ElectricBlue else ScamColors.BorderSubtle,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onDirectionChanged(dir) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = dir.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) ScamColors.ElectricBlue else ScamColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (bridgeStatus.packetsTransferred > 0L) {
+                Text(
+                    text = "Übertragene Audio-Pakete: ${bridgeStatus.packetsTransferred}",
+                    style = TabularNumberStyle.copy(fontSize = 11.sp),
+                    color = ScamColors.TextSecondary
+                )
+            }
+
+            if (bridgeStatus.lastError != null) {
+                Text(
+                    text = bridgeStatus.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ScamColors.ErrorRed
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showPeerPicker = true },
+                    border = BorderStroke(1.dp, ScamColors.BorderStrong),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BluetoothConnected,
+                        contentDescription = null,
+                        tint = ScamColors.ElectricBlue,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Gegenstelle wählen",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ScamColors.TextPrimary
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRequestDiscoverable,
+                    border = BorderStroke(1.dp, ScamColors.BorderSubtle),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Sichtbar",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ScamColors.ElectricBlue
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPeerPicker) {
+        PairedPeerPickerSheet(
+            title = "Gekoppelte ScamBluetooth-Gegenstelle",
+            pairedDevices = pairedDevices,
+            onSelectDevice = { dev ->
+                onConnectPeer(dev)
+                showPeerPicker = false
+            },
+            onDismiss = { showPeerPicker = false }
+        )
+    }
+}
+
+@Composable
+fun BluetoothIdentityRolesCard(
+    speaker: VirtualIdentityStatus,
+    microphone: VirtualIdentityStatus,
+    modifier: Modifier = Modifier
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -404,65 +580,37 @@ fun VirtualIdentitiesCard(
         border = BorderStroke(1.dp, ScamColors.BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "VIRTUELLE BLUETOOTH-IDENTITÄTEN",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ScamColors.TextSecondary
-                )
-                TextButton(onClick = onRequestDiscoverable) {
-                    Text(
-                        text = "Sichtbar schalten",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ScamColors.ElectricBlue
-                    )
-                }
-            }
-
-            VirtualIdentityRow(
-                status = speaker,
-                onToggle = onToggleSpeaker,
-                onConnectPeer = { peerPickerForSpeaker = true }
+            Text(
+                text = "SYSTEM-BLUETOOTH-ROLLEN (OHNE GEGEN-APP)",
+                style = MaterialTheme.typography.labelMedium,
+                color = ScamColors.TextSecondary
             )
 
+            LockedOrNativeRoleRow(status = speaker)
             HorizontalDivider(color = ScamColors.BorderSubtle)
-
-            VirtualIdentityRow(
-                status = microphone,
-                onToggle = onToggleMicrophone,
-                onConnectPeer = { peerPickerForSpeaker = false }
-            )
+            LockedOrNativeRoleRow(status = microphone)
         }
-    }
-
-    val isForSpeaker = peerPickerForSpeaker
-    if (isForSpeaker != null) {
-        PairedPeerPickerSheet(
-            title = if (isForSpeaker) {
-                "Gegenstelle für ScamBluetooth Speaker"
-            } else {
-                "Gegenstelle für ScamBluetooth Microphone"
-            },
-            pairedDevices = pairedDevices,
-            onSelectDevice = { dev ->
-                if (isForSpeaker) onConnectSpeakerPeer(dev) else onConnectMicrophonePeer(dev)
-                peerPickerForSpeaker = null
-            },
-            onDismiss = { peerPickerForSpeaker = null }
-        )
     }
 }
 
 @Composable
-private fun VirtualIdentityRow(
-    status: VirtualIdentityStatus,
-    onToggle: (Boolean) -> Unit,
-    onConnectPeer: () -> Unit
-) {
+private fun LockedOrNativeRoleRow(status: VirtualIdentityStatus) {
+    val available = status.availability == RoleAvailability.AVAILABLE
+    val badgeColor = when (status.availability) {
+        RoleAvailability.AVAILABLE -> ScamColors.ActiveGreen
+        RoleAvailability.SYSTEM_PRIVILEGE_REQUIRED,
+        RoleAvailability.HARDWARE_OR_OS_UNSUPPORTED -> ScamColors.WarningAmber
+        RoleAvailability.BLUETOOTH_DISABLED,
+        RoleAvailability.PERMISSION_MISSING -> ScamColors.ErrorRed
+    }
+    val badgeBg = when (status.availability) {
+        RoleAvailability.AVAILABLE -> ScamColors.ActiveGreenSoft
+        RoleAvailability.SYSTEM_PRIVILEGE_REQUIRED,
+        RoleAvailability.HARDWARE_OR_OS_UNSUPPORTED -> ScamColors.WarningAmberSoft
+        RoleAvailability.BLUETOOTH_DISABLED,
+        RoleAvailability.PERMISSION_MISSING -> ScamColors.ErrorRedSoft
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -473,96 +621,36 @@ private fun VirtualIdentityRow(
                 Text(
                     text = status.title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = ScamColors.TextPrimary
+                    color = if (available) ScamColors.TextPrimary else ScamColors.TextSecondary
                 )
                 Text(
                     text = status.roleDescription,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ScamColors.TextSecondary
+                    color = ScamColors.TextMuted
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(
-                checked = status.enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = ScamColors.ElectricBlue,
-                    uncheckedThumbColor = ScamColors.TextSecondary,
-                    uncheckedTrackColor = ScamColors.SurfaceElevated
-                )
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val sppColor = when (status.sppState) {
-                SppBridgeState.CONNECTED -> ScamColors.ActiveGreen
-                SppBridgeState.LISTENING, SppBridgeState.CONNECTING -> ScamColors.ElectricBlue
-                SppBridgeState.ERROR -> ScamColors.ErrorRed
-                SppBridgeState.INACTIVE -> ScamColors.TextMuted
-            }
-            val sppBg = when (status.sppState) {
-                SppBridgeState.CONNECTED -> ScamColors.ActiveGreenSoft
-                SppBridgeState.LISTENING, SppBridgeState.CONNECTING -> ScamColors.ElectricBlueSoft
-                SppBridgeState.ERROR -> ScamColors.ErrorRedSoft
-                SppBridgeState.INACTIVE -> ScamColors.SurfaceElevated
-            }
-            StatusBadge(
-                label = if (status.sppState == SppBridgeState.CONNECTED && status.connectedPeerName != null) {
-                    "Verbunden: ${status.connectedPeerName}"
-                } else {
-                    "SPP: ${status.sppState.label}"
-                },
-                color = sppColor,
-                backgroundColor = sppBg
-            )
-
-            if (status.osNativeSupport == OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE) {
-                StatusBadge(
-                    label = "OS-Profil ohne Root gesperrt",
-                    color = ScamColors.WarningAmber,
-                    backgroundColor = ScamColors.WarningAmberSoft
-                )
-            }
-        }
-
-        if (status.osSupportDetails.isNotBlank()) {
-            Text(
-                text = status.osSupportDetails,
-                style = MaterialTheme.typography.bodySmall,
-                color = ScamColors.TextMuted
-            )
-        }
-
-        if (status.lastError != null) {
-            Text(
-                text = status.lastError,
-                style = MaterialTheme.typography.bodySmall,
-                color = ScamColors.ErrorRed
-            )
-        }
-
-        OutlinedButton(
-            onClick = onConnectPeer,
-            border = BorderStroke(1.dp, ScamColors.BorderStrong),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.BluetoothConnected,
-                contentDescription = null,
-                tint = ScamColors.ElectricBlue,
-                modifier = Modifier.size(16.dp)
-            )
             Spacer(modifier = Modifier.width(8.dp))
+            if (!status.canToggle) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Vom System gesperrt",
+                    tint = ScamColors.WarningAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        StatusBadge(
+            label = status.reasonTitle,
+            color = badgeColor,
+            backgroundColor = badgeBg
+        )
+
+        if (status.reasonDetails.isNotBlank()) {
             Text(
-                text = "Mit gekoppelter Gegenstelle via SPP verbinden",
-                style = MaterialTheme.typography.labelMedium,
-                color = ScamColors.TextPrimary
+                text = status.reasonDetails,
+                style = MaterialTheme.typography.bodySmall,
+                color = ScamColors.TextSecondary
             )
         }
     }
@@ -589,7 +677,7 @@ private fun PairedPeerPickerSheet(
         ) {
             Text(text = title, style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "Hinweis: Das Zielgerät muss per Bluetooth gekoppelt sein und ebenfalls den ScamBluetooth-SPP-Endpunkt anbieten.",
+                text = "Wähle ein gekoppeltes Android-Gerät, auf dem ebenfalls ScamBluetooth im Modus App-to-App-Bridge geöffnet ist.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ScamColors.TextSecondary
             )
@@ -685,7 +773,7 @@ fun InternalAudioBusCard(
                 )
             }
             Text(
-                text = "Android erlaubt Drittanbieter-Apps ohne Root keine globalen System-Audiotreiber. Diese Schnittstellen arbeiten sauber innerhalb von ScamBluetooth.",
+                text = "Android erlaubt Drittanbieter-Apps ohne Root keine globalen System-Audiotreiber. Diese Schnittstellen arbeiten ausschließlich innerhalb von ScamBluetooth.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ScamColors.TextMuted
             )
@@ -696,7 +784,6 @@ fun InternalAudioBusCard(
 @Composable
 fun LiveTelemetryCard(
     telemetry: AudioTelemetry,
-    serviceStatus: ServiceStatus,
     compactMeters: Boolean,
     inputGain: Float,
     outputGain: Float,
@@ -1072,23 +1159,13 @@ private fun endpointIcon(endpoint: AudioEndpoint?, direction: EndpointDirection)
         return if (direction == EndpointDirection.INPUT) Icons.Rounded.Mic else Icons.Rounded.Speaker
     }
     return when (endpoint.kind) {
-        EndpointKind.VIRTUAL_SCAMBT_SPEAKER -> Icons.Rounded.BluetoothAudio
-        EndpointKind.VIRTUAL_SCAMBT_MICROPHONE -> Icons.Rounded.GraphicEq
+        EndpointKind.BRIDGE_PEER_INPUT,
+        EndpointKind.BRIDGE_PEER_OUTPUT -> Icons.Rounded.SwapHoriz
         EndpointKind.BLUETOOTH_EXTERNAL_SOURCE -> Icons.Rounded.BluetoothConnected
         EndpointKind.BLUETOOTH_EXTERNAL_OUTPUT -> Icons.Rounded.Headphones
-        EndpointKind.PHYSICAL_INPUT -> {
-            if (endpoint.transportDescription.contains("USB", ignoreCase = true)) {
-                Icons.Rounded.Usb
-            } else {
-                Icons.Rounded.Mic
-            }
-        }
-        EndpointKind.PHYSICAL_OUTPUT -> {
-            if (endpoint.transportDescription.contains("USB", ignoreCase = true)) {
-                Icons.Rounded.Usb
-            } else {
-                Icons.Rounded.Speaker
-            }
-        }
+        EndpointKind.PHYSICAL_INPUT ->
+            if (endpoint.transportDescription.contains("USB", ignoreCase = true)) Icons.Rounded.Usb else Icons.Rounded.Mic
+        EndpointKind.PHYSICAL_OUTPUT ->
+            if (endpoint.transportDescription.contains("USB", ignoreCase = true)) Icons.Rounded.Usb else Icons.Rounded.Speaker
     }
 }

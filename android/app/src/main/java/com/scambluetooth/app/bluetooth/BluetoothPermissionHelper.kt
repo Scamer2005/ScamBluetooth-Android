@@ -15,7 +15,6 @@ object BluetoothPermissionHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms += Manifest.permission.BLUETOOTH_CONNECT
             perms += Manifest.permission.BLUETOOTH_SCAN
-            perms += Manifest.permission.BLUETOOTH_ADVERTISE
         } else {
             perms += Manifest.permission.ACCESS_FINE_LOCATION
         }
@@ -23,6 +22,14 @@ object BluetoothPermissionHelper {
             perms += Manifest.permission.POST_NOTIFICATIONS
         }
         return perms.toTypedArray()
+    }
+
+    fun optionalDiscoverablePermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            emptyArray()
+        }
     }
 
     fun hasBluetoothConnect(context: Context): Boolean {

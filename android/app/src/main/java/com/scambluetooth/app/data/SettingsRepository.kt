@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.BufferPreset
 import com.scambluetooth.app.model.DisconnectBehavior
 import com.scambluetooth.app.model.RoutingMode
@@ -25,9 +26,14 @@ class SettingsRepository(private val context: Context) {
         val INPUT_BT_TO_PHYS = stringPreferencesKey("pref_input_bt_to_phys")
         val INPUT_BT_TO_BT = stringPreferencesKey("pref_input_bt_to_bt")
         val INPUT_PHYS_TO_BT = stringPreferencesKey("pref_input_phys_to_bt")
+        val INPUT_APP_BRIDGE = stringPreferencesKey("pref_input_app_bridge")
         val OUTPUT_BT_TO_PHYS = stringPreferencesKey("pref_output_bt_to_phys")
         val OUTPUT_BT_TO_BT = stringPreferencesKey("pref_output_bt_to_bt")
         val OUTPUT_PHYS_TO_BT = stringPreferencesKey("pref_output_phys_to_bt")
+        val OUTPUT_APP_BRIDGE = stringPreferencesKey("pref_output_app_bridge")
+        val BRIDGE_DIRECTION = stringPreferencesKey("bridge_direction")
+        val BRIDGE_AUTO_RECONNECT = booleanPreferencesKey("bridge_auto_reconnect")
+        val BRIDGE_LAST_PEER = stringPreferencesKey("bridge_last_peer_addr")
         val SAMPLE_RATE = stringPreferencesKey("sample_rate_option")
         val BUFFER_PRESET = stringPreferencesKey("buffer_preset")
         val PREFER_EXCLUSIVE = booleanPreferencesKey("prefer_exclusive_audio")
@@ -51,17 +57,24 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.INPUT_BT_TO_PHYS]?.let { put(RoutingMode.BLUETOOTH_TO_PHYSICAL, it) }
             prefs[Keys.INPUT_BT_TO_BT]?.let { put(RoutingMode.BLUETOOTH_TO_BLUETOOTH, it) }
             prefs[Keys.INPUT_PHYS_TO_BT]?.let { put(RoutingMode.PHYSICAL_TO_BLUETOOTH, it) }
+            prefs[Keys.INPUT_APP_BRIDGE]?.let { put(RoutingMode.APP_TO_APP_BRIDGE, it) }
         }
         val preferredOutputs = buildMap {
             prefs[Keys.OUTPUT_BT_TO_PHYS]?.let { put(RoutingMode.BLUETOOTH_TO_PHYSICAL, it) }
             prefs[Keys.OUTPUT_BT_TO_BT]?.let { put(RoutingMode.BLUETOOTH_TO_BLUETOOTH, it) }
             prefs[Keys.OUTPUT_PHYS_TO_BT]?.let { put(RoutingMode.PHYSICAL_TO_BLUETOOTH, it) }
+            prefs[Keys.OUTPUT_APP_BRIDGE]?.let { put(RoutingMode.APP_TO_APP_BRIDGE, it) }
         }
 
         UserSettings(
             lastRoutingMode = mode,
             preferredInputByMode = preferredInputs,
             preferredOutputByMode = preferredOutputs,
+            bridgeDirection = prefs[Keys.BRIDGE_DIRECTION]
+                ?.let { runCatching { BridgeDirection.valueOf(it) }.getOrNull() }
+                ?: BridgeDirection.RECEIVE_FROM_PEER,
+            bridgeAutoReconnect = prefs[Keys.BRIDGE_AUTO_RECONNECT] ?: true,
+            bridgeLastPeerAddress = prefs[Keys.BRIDGE_LAST_PEER],
             sampleRateOption = prefs[Keys.SAMPLE_RATE]
                 ?.let { runCatching { SampleRateOption.valueOf(it) }.getOrNull() }
                 ?: SampleRateOption.AUTO,
@@ -94,6 +107,7 @@ class SettingsRepository(private val context: Context) {
                 RoutingMode.BLUETOOTH_TO_PHYSICAL -> prefs[Keys.INPUT_BT_TO_PHYS] = endpointId
                 RoutingMode.BLUETOOTH_TO_BLUETOOTH -> prefs[Keys.INPUT_BT_TO_BT] = endpointId
                 RoutingMode.PHYSICAL_TO_BLUETOOTH -> prefs[Keys.INPUT_PHYS_TO_BT] = endpointId
+                RoutingMode.APP_TO_APP_BRIDGE -> prefs[Keys.INPUT_APP_BRIDGE] = endpointId
             }
         }
     }
@@ -104,6 +118,25 @@ class SettingsRepository(private val context: Context) {
                 RoutingMode.BLUETOOTH_TO_PHYSICAL -> prefs[Keys.OUTPUT_BT_TO_PHYS] = endpointId
                 RoutingMode.BLUETOOTH_TO_BLUETOOTH -> prefs[Keys.OUTPUT_BT_TO_BT] = endpointId
                 RoutingMode.PHYSICAL_TO_BLUETOOTH -> prefs[Keys.OUTPUT_PHYS_TO_BT] = endpointId
+                RoutingMode.APP_TO_APP_BRIDGE -> prefs[Keys.OUTPUT_APP_BRIDGE] = endpointId
+            }
+        }
+    }
+
+    suspend fun setBridgeDirection(direction: BridgeDirection) {
+        context.dataStore.edit { it[Keys.BRIDGE_DIRECTION] = direction.name }
+    }
+
+    suspend fun setBridgeAutoReconnect(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BRIDGE_AUTO_RECONNECT] = enabled }
+    }
+
+    suspend fun setBridgeLastPeerAddress(address: String?) {
+        context.dataStore.edit { prefs ->
+            if (address.isNullOrBlank()) {
+                prefs.remove(Keys.BRIDGE_LAST_PEER)
+            } else {
+                prefs[Keys.BRIDGE_LAST_PEER] = address
             }
         }
     }
@@ -122,8 +155,8 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setGains(inputGain: Float, outputGain: Float) {
         context.dataStore.edit {
-            it[Keys.INPUT_GAIN] = inputGain.coerceIn(0f, 3f)
-            it[Keys.OUTPUT_GAIN] = outputGain.coerceIn(0f, 3f)
+            it[Keys.INPUT_GAIN] = inputGain.coerceIn(0f, 2f)
+            it[Keys.OUTPUT_GAIN] = outputGain.coerceIn(0f, 2f)
         }
     }
 

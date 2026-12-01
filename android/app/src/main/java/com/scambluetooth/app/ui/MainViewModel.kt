@@ -6,10 +6,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.scambluetooth.app.ScamBluetoothApplication
 import com.scambluetooth.app.model.AudioEndpoint
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.BufferPreset
 import com.scambluetooth.app.model.DisconnectBehavior
 import com.scambluetooth.app.model.RoutingMode
 import com.scambluetooth.app.model.SampleRateOption
+import com.scambluetooth.app.model.ServiceStatus
 import com.scambluetooth.app.service.ScamBluetoothState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -43,37 +45,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleRouting() {
         val current = state.value.serviceStatus
-        if (current == com.scambluetooth.app.model.ServiceStatus.ROUTING_ACTIVE ||
-            current == com.scambluetooth.app.model.ServiceStatus.RECONNECTING
-        ) {
+        if (current == ServiceStatus.ROUTING_ACTIVE || current == ServiceStatus.RECONNECTING) {
             coordinator.stopRouting(userInitiated = true)
         } else {
             coordinator.startRouting()
         }
     }
 
-    fun toggleSpeakerIdentity(enabled: Boolean) {
-        coordinator.toggleSpeakerIdentity(enabled)
+    fun setBridgeDirection(direction: BridgeDirection) {
+        coordinator.setBridgeDirection(direction)
     }
 
-    fun toggleMicrophoneIdentity(enabled: Boolean) {
-        coordinator.toggleMicrophoneIdentity(enabled)
+    fun toggleBridgeListening(enabled: Boolean) {
+        coordinator.toggleBridgeListening(enabled)
     }
 
-    fun connectSpeakerToPeer(device: BluetoothDevice) {
-        coordinator.connectVirtualSpeakerToPeer(device)
+    fun connectBridgeToPeer(device: BluetoothDevice) {
+        coordinator.connectBridgeToPeer(device)
     }
 
-    fun connectMicrophoneToPeer(device: BluetoothDevice) {
-        coordinator.connectVirtualMicrophoneToPeer(device)
+    fun setBridgeAutoReconnect(enabled: Boolean) {
+        viewModelScope.launch {
+            coordinator.settingsRepository.setBridgeAutoReconnect(enabled)
+        }
     }
 
     fun stopBackgroundService() {
         coordinator.stopAllBackgroundServices()
-    }
-
-    fun startBackgroundMonitoring() {
-        coordinator.startMonitoringServiceIfAllowed()
     }
 
     fun clearError() {
@@ -115,7 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coordinator.settingsRepository.setBackgroundMonitoringEnabled(enabled)
             if (enabled) {
                 coordinator.startMonitoringServiceIfAllowed()
-            } else if (state.value.serviceStatus != com.scambluetooth.app.model.ServiceStatus.ROUTING_ACTIVE) {
+            } else if (state.value.serviceStatus != ServiceStatus.ROUTING_ACTIVE) {
                 coordinator.stopAllBackgroundServices()
             }
         }

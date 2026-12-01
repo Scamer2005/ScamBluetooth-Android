@@ -1,8 +1,8 @@
 #include "AudioEngine.h"
 
 #include <android/log.h>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #define LOG_TAG "ScamBluetoothAudio"
@@ -18,7 +18,7 @@ inline double linearToDb(double value) noexcept {
     if (value <= 0.00003162277) {
         return -90.0;
     }
-    double db = 20.0 * std::log10(value);
+    const double db = 20.0 * std::log10(value);
     return std::max(-90.0, std::min(0.0, db));
 }
 
@@ -40,11 +40,20 @@ AudioEngine::~AudioEngine() {
 }
 
 void AudioEngine::setInputGain(float gainLinear) noexcept {
-    inputGain_.store(std::clamp(gainLinear, 0.0f, 3.0f), std::memory_order_relaxed);
+    inputGain_.store(std::clamp(gainLinear, 0.0f, 2.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setOutputGain(float gainLinear) noexcept {
-    outputGain_.store(std::clamp(gainLinear, 0.0f, 3.0f), std::memory_order_relaxed);
+    outputGain_.store(std::clamp(gainLinear, 0.0f, 2.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::resetResamplerState() noexcept {
+    resamplePhase_ = 0.0;
+    currSampleL_ = 0.0f;
+    currSampleR_ = 0.0f;
+    nextSampleL_ = 0.0f;
+    nextSampleR_ = 0.0f;
+    resamplerPrimed_ = false;
 }
 
 bool AudioEngine::start(
@@ -53,10 +62,11 @@ bool AudioEngine::start(
     int32_t outputDeviceId,
     int32_t requestedSampleRate,
     int32_t burstMultiplier,
-    bool preferExclusive
+    bool preferExclusive,
+    bool useVoiceCommunication
 ) {
     std::lock_guard<std::mutex> lock(lifecycleMutex_);
-    stop();
+    stopInternal();
 
     topology_ = static_cast<EngineTopology>(std::clamp(topologyOrdinal, 0, 3));
     burstMultiplier_.store(std::clamp(burstMultiplier, 2, 32), std::memory_order_relaxed);
@@ -67,9 +77,9 @@ bool AudioEngine::start(
     inputPeakDb_.store(-90.0, std::memory_order_relaxed);
     outputRmsDb_.store(-90.0, std::memory_order_relaxed);
     outputPeakDb_.store(-90.0, std::memory_order_relaxed);
-    resamplePhase_ = 0.0;
-    lastSampleL_ = 0.0f;
-    lastSampleR_ = 0.0f;
+    latencyMs_.store(0.0, std::memory_order_relaxed);
+    isLatencyMeasured_.store(false, std::memory_order_relaxed);
+    resetResamplerState();
 
     ringBuffer_.configure(32768, 2);
 
@@ -89,6 +99,8 @@ bool AudioEngine::start(
         outBuilder.setDirection(oboe::Direction::Output)
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
             ->setSharingMode(preferExclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
+            ->setUsage(useVoiceCommunication ? oboe::Usage::VoiceCommunication : oboe::Usage::Media)
+            ->setContentType(useVoiceCommunication ? oboe::ContentType::Speech : oboe::ContentType::Music)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(oboe::ChannelCount::Stereo)
             ->setDataCallback(outputCallback_)
@@ -107,6 +119,11 @@ bool AudioEngine::start(
             outBuilder.setSharingMode(oboe::SharingMode::Shared);
             outRes = outBuilder.openStream(outputStream_);
         }
+        if (outRes != oboe::Result::OK && requestedSampleRate > 0) {
+            LOGW("Requested output sample rate %d failed (%s), falling back to hardware default", requestedSampleRate, oboe::convertToText(outRes));
+            outBuilder.setSampleRate(oboe::kUnspecified);
+            outRes = outBuilder.openStream(outputStream_);
+        }
         if (outRes != oboe::Result::OK || !outputStream_) {
             LOGE("Failed to open output stream: %s", oboe::convertToText(outRes));
             errorCode_.store(static_cast<int32_t>(outRes), std::memory_order_relaxed);
@@ -123,7 +140,12 @@ bool AudioEngine::start(
         outputSampleRate_.store(outputStream_->getSampleRate(), std::memory_order_relaxed);
         outputChannels_.store(outputStream_->getChannelCount(), std::memory_order_relaxed);
         targetBufferFrames_.store(desiredBuffer, std::memory_order_relaxed);
-        audioApiCode_.store(mapAudioApi(outputStream_->getAudioApi()), std::memory_order_relaxed);
+        audioApiCode_.store(
+            topology_ == EngineTopology::HARDWARE_TO_HARDWARE
+                ? mapAudioApi(outputStream_->getAudioApi())
+                : 3,
+            std::memory_order_relaxed
+        );
     } else {
         const int32_t fallbackRate = requestedSampleRate > 0 ? requestedSampleRate : 48000;
         outputSampleRate_.store(fallbackRate, std::memory_order_relaxed);
@@ -139,7 +161,7 @@ bool AudioEngine::start(
         inBuilder.setDirection(oboe::Direction::Input)
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
             ->setSharingMode(preferExclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
-            ->setInputPreset(oboe::InputPreset::VoiceCommunication)
+            ->setInputPreset(useVoiceCommunication ? oboe::InputPreset::VoiceCommunication : oboe::InputPreset::Generic)
             ->setFormat(oboe::AudioFormat::Float)
             ->setDataCallback(inputCallback_)
             ->setErrorCallback(inputErrorCallback_);
@@ -159,16 +181,13 @@ bool AudioEngine::start(
             inBuilder.setSharingMode(oboe::SharingMode::Shared);
             inRes = inBuilder.openStream(inputStream_);
         }
-        if (inRes != oboe::Result::OK && requestedSampleRate == 0) {
+        if (inRes != oboe::Result::OK) {
             inBuilder.setSampleRate(oboe::kUnspecified);
             inRes = inBuilder.openStream(inputStream_);
         }
         if (inRes != oboe::Result::OK || !inputStream_) {
             LOGE("Failed to open input stream: %s", oboe::convertToText(inRes));
-            if (outputStream_) {
-                outputStream_->close();
-                outputStream_.reset();
-            }
+            stopInternal();
             errorCode_.store(static_cast<int32_t>(inRes), std::memory_order_relaxed);
             streamError_.store(true, std::memory_order_relaxed);
             return false;
@@ -177,7 +196,7 @@ bool AudioEngine::start(
         inputSampleRate_.store(inputStream_->getSampleRate(), std::memory_order_relaxed);
         inputChannels_.store(inputStream_->getChannelCount(), std::memory_order_relaxed);
         if (!needOutputStream) {
-            audioApiCode_.store(mapAudioApi(inputStream_->getAudioApi()), std::memory_order_relaxed);
+            audioApiCode_.store(3, std::memory_order_relaxed);
         }
     } else {
         const int32_t fallbackRate = requestedSampleRate > 0 ? requestedSampleRate : 48000;
@@ -191,20 +210,20 @@ bool AudioEngine::start(
     isRunning_.store(true, std::memory_order_release);
 
     if (inputStream_) {
-        oboe::Result r = inputStream_->requestStart();
+        const oboe::Result r = inputStream_->requestStart();
         if (r != oboe::Result::OK) {
             LOGE("Input requestStart failed: %s", oboe::convertToText(r));
-            stop();
+            stopInternal();
             errorCode_.store(static_cast<int32_t>(r), std::memory_order_relaxed);
             streamError_.store(true, std::memory_order_relaxed);
             return false;
         }
     }
     if (outputStream_) {
-        oboe::Result r = outputStream_->requestStart();
+        const oboe::Result r = outputStream_->requestStart();
         if (r != oboe::Result::OK) {
             LOGE("Output requestStart failed: %s", oboe::convertToText(r));
-            stop();
+            stopInternal();
             errorCode_.store(static_cast<int32_t>(r), std::memory_order_relaxed);
             streamError_.store(true, std::memory_order_relaxed);
             return false;
@@ -216,6 +235,11 @@ bool AudioEngine::start(
 }
 
 void AudioEngine::stop() {
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    stopInternal();
+}
+
+void AudioEngine::stopInternal() {
     isRunning_.store(false, std::memory_order_release);
 
     if (inputStream_) {
@@ -233,6 +257,7 @@ void AudioEngine::stop() {
     inputErrorCallback_.reset();
     outputErrorCallback_.reset();
     ringBuffer_.clear();
+    resetResamplerState();
 }
 
 oboe::DataCallbackResult AudioEngine::InputCallback::onAudioReady(
@@ -288,7 +313,7 @@ void AudioEngine::handleInputFrames(
     int32_t channels,
     int32_t sampleRate
 ) {
-    if (numFrames <= 0 || !data) return;
+    if (numFrames <= 0 || !data || channels <= 0) return;
     inputSampleRate_.store(sampleRate, std::memory_order_relaxed);
     inputChannels_.store(channels, std::memory_order_relaxed);
 
@@ -332,7 +357,7 @@ void AudioEngine::handleOutputFrames(
     int32_t channels,
     int32_t sampleRate
 ) {
-    if (numFrames <= 0 || !data) return;
+    if (numFrames <= 0 || !data || channels <= 0) return;
     outputSampleRate_.store(sampleRate, std::memory_order_relaxed);
     outputChannels_.store(channels, std::memory_order_relaxed);
 
@@ -341,6 +366,7 @@ void AudioEngine::handleOutputFrames(
 
     if (inRate == sampleRate) {
         int32_t offset = 0;
+        bool hadUnderrun = false;
         while (offset < numFrames) {
             const int32_t chunk = std::min(numFrames - offset, kMaxScratchFrames);
             const size_t readCount = ringBuffer_.read(outputScratch_, static_cast<size_t>(chunk));
@@ -350,8 +376,8 @@ void AudioEngine::handleOutputFrames(
                     0,
                     (static_cast<size_t>(chunk) - readCount) * 2 * sizeof(float)
                 );
-                if (readCount == 0 && ringBuffer_.availableReadFrames() == 0) {
-                    xrunCount_.fetch_add(1, std::memory_order_relaxed);
+                if (readCount == 0) {
+                    hadUnderrun = true;
                 }
             }
 
@@ -373,34 +399,72 @@ void AudioEngine::handleOutputFrames(
             updateMeters(outputScratch_, chunk, 2, false);
             offset += chunk;
         }
+        if (hadUnderrun) {
+            xrunCount_.fetch_add(1, std::memory_order_relaxed);
+        }
     } else {
+        // Linear interpolation resampler to avoid stair-step aliasing across differing sample rates
+        if (!resamplerPrimed_) {
+            float firstFrame[2] = {0.0f, 0.0f};
+            float secondFrame[2] = {0.0f, 0.0f};
+            if (ringBuffer_.read(firstFrame, 1) == 1) {
+                currSampleL_ = firstFrame[0];
+                currSampleR_ = firstFrame[1];
+                if (ringBuffer_.read(secondFrame, 1) == 1) {
+                    nextSampleL_ = secondFrame[0];
+                    nextSampleR_ = secondFrame[1];
+                } else {
+                    nextSampleL_ = currSampleL_;
+                    nextSampleR_ = currSampleR_;
+                }
+                resamplerPrimed_ = true;
+            }
+        }
+
         const double ratio = static_cast<double>(inRate) / static_cast<double>(sampleRate);
         int32_t offset = 0;
+        bool hadUnderrun = false;
         while (offset < numFrames) {
             const int32_t chunk = std::min(numFrames - offset, kMaxScratchFrames);
             for (int32_t i = 0; i < chunk; ++i) {
                 while (resamplePhase_ >= 1.0) {
+                    currSampleL_ = nextSampleL_;
+                    currSampleR_ = nextSampleR_;
                     float frame[2] = {0.0f, 0.0f};
                     if (ringBuffer_.read(frame, 1) == 1) {
-                        lastSampleL_ = frame[0];
-                        lastSampleR_ = frame[1];
+                        nextSampleL_ = frame[0];
+                        nextSampleR_ = frame[1];
+                    } else {
+                        nextSampleL_ = 0.0f;
+                        nextSampleR_ = 0.0f;
+                        hadUnderrun = true;
                     }
                     resamplePhase_ -= 1.0;
                 }
-                const float l = std::clamp(lastSampleL_ * gain, -1.0f, 1.0f);
-                const float r = std::clamp(lastSampleR_ * gain, -1.0f, 1.0f);
+                const float frac = static_cast<float>(std::clamp(resamplePhase_, 0.0, 1.0));
+                const float interpL = currSampleL_ + frac * (nextSampleL_ - currSampleL_);
+                const float interpR = currSampleR_ + frac * (nextSampleR_ - currSampleR_);
+                const float l = std::clamp(interpL * gain, -1.0f, 1.0f);
+                const float r = std::clamp(interpR * gain, -1.0f, 1.0f);
                 outputScratch_[i * 2] = l;
                 outputScratch_[i * 2 + 1] = r;
+
                 if (channels == 1) {
                     data[offset + i] = 0.5f * (l + r);
                 } else {
                     data[(offset + i) * channels] = l;
                     data[(offset + i) * channels + 1] = r;
+                    for (int32_t c = 2; c < channels; ++c) {
+                        data[(offset + i) * channels + c] = 0.0f;
+                    }
                 }
                 resamplePhase_ += ratio;
             }
             updateMeters(outputScratch_, chunk, 2, false);
             offset += chunk;
+        }
+        if (hadUnderrun) {
+            xrunCount_.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -436,38 +500,44 @@ void AudioEngine::updateMeters(
 }
 
 void AudioEngine::updateLatencyMetrics() noexcept {
-    double totalLatency = 0.0;
-    bool measured = false;
-
-    if (outputStream_) {
-        auto outLat = outputStream_->calculateLatencyMillis();
-        if (outLat && outLat.value() > 0.0) {
-            totalLatency += outLat.value();
-            measured = true;
-        }
-    }
-    if (inputStream_) {
-        auto inLat = inputStream_->calculateLatencyMillis();
-        if (inLat && inLat.value() > 0.0) {
-            totalLatency += inLat.value();
-            measured = measured || !outputStream_;
-        }
-    }
-
     const int32_t rate = std::max(8000, outputSampleRate_.load(std::memory_order_relaxed));
     const double ringMs =
         (static_cast<double>(ringBuffer_.availableReadFrames()) * 1000.0) / static_cast<double>(rate);
 
-    if (measured) {
-        latencyMs_.store(totalLatency + ringMs, std::memory_order_relaxed);
-        isLatencyMeasured_.store(true, std::memory_order_relaxed);
-    } else {
-        const int32_t bufFrames = targetBufferFrames_.load(std::memory_order_relaxed);
-        const double estMs =
-            ((static_cast<double>(bufFrames) * 2.0) * 1000.0) / static_cast<double>(rate) + ringMs;
-        latencyMs_.store(estMs, std::memory_order_relaxed);
-        isLatencyMeasured_.store(false, std::memory_order_relaxed);
+    if (topology_ == EngineTopology::HARDWARE_TO_HARDWARE && inputStream_ && outputStream_) {
+        const auto inLat = inputStream_->calculateLatencyMillis();
+        const auto outLat = outputStream_->calculateLatencyMillis();
+        const bool bothAAudio =
+            inputStream_->getAudioApi() == oboe::AudioApi::AAudio &&
+            outputStream_->getAudioApi() == oboe::AudioApi::AAudio;
+
+        if (bothAAudio && inLat && outLat && inLat.value() > 0.0 && outLat.value() > 0.0) {
+            latencyMs_.store(inLat.value() + outLat.value() + ringMs, std::memory_order_relaxed);
+            isLatencyMeasured_.store(true, std::memory_order_relaxed);
+            return;
+        }
     }
+
+    double estHwMs = 0.0;
+    if (outputStream_) {
+        const auto outLat = outputStream_->calculateLatencyMillis();
+        estHwMs += (outLat && outLat.value() > 0.0)
+            ? outLat.value()
+            : (static_cast<double>(targetBufferFrames_.load(std::memory_order_relaxed)) * 1000.0) / static_cast<double>(rate);
+    }
+    if (inputStream_) {
+        const auto inLat = inputStream_->calculateLatencyMillis();
+        estHwMs += (inLat && inLat.value() > 0.0)
+            ? inLat.value()
+            : (static_cast<double>(targetBufferFrames_.load(std::memory_order_relaxed)) * 1000.0) / static_cast<double>(rate);
+    }
+    if (topology_ != EngineTopology::HARDWARE_TO_HARDWARE) {
+        // Conservative RFCOMM SPP packet + OS Bluetooth stack buffer estimate (~25 ms)
+        estHwMs += 25.0;
+    }
+
+    latencyMs_.store(estHwMs + ringMs, std::memory_order_relaxed);
+    isLatencyMeasured_.store(false, std::memory_order_relaxed);
 }
 
 int32_t AudioEngine::pushExternalInputPcm16(
@@ -476,7 +546,7 @@ int32_t AudioEngine::pushExternalInputPcm16(
     int32_t channels,
     int32_t sourceSampleRate
 ) {
-    if (!isRunning_.load(std::memory_order_acquire) || !pcmData || frameCount <= 0) {
+    if (!isRunning_.load(std::memory_order_acquire) || !pcmData || frameCount <= 0 || channels <= 0) {
         return 0;
     }
     inputSampleRate_.store(sourceSampleRate, std::memory_order_relaxed);
@@ -506,6 +576,14 @@ int32_t AudioEngine::pushExternalInputPcm16(
         offset += chunk;
     }
 
+    const size_t maxAllowed = static_cast<size_t>(
+        std::max(2048, targetBufferFrames_.load(std::memory_order_relaxed) * 6)
+    );
+    const size_t avail = ringBuffer_.availableReadFrames();
+    if (avail > maxAllowed) {
+        ringBuffer_.discardFrames(avail - (maxAllowed / 2));
+    }
+
     updateLatencyMetrics();
     return totalWritten;
 }
@@ -516,7 +594,7 @@ int32_t AudioEngine::pullExternalOutputPcm16(
     int32_t targetChannels,
     int32_t targetSampleRate
 ) {
-    if (!isRunning_.load(std::memory_order_acquire) || !outPcmData || maxFrames <= 0) {
+    if (!isRunning_.load(std::memory_order_acquire) || !outPcmData || maxFrames <= 0 || targetChannels <= 0) {
         return 0;
     }
     outputSampleRate_.store(targetSampleRate, std::memory_order_relaxed);

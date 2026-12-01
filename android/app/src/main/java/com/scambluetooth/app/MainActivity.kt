@@ -80,6 +80,18 @@ class MainActivity : ComponentActivity() {
                 viewModel.refreshDevices()
             }
 
+            val discoverablePermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) {
+                viewModel.onPermissionsUpdated()
+                if (BluetoothPermissionHelper.hasBluetoothAdvertise(this)) {
+                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                    }
+                    runCatching { discoverableLauncher.launch(intent) }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 viewModel.onPermissionsUpdated()
             }
@@ -105,11 +117,18 @@ class MainActivity : ComponentActivity() {
 
             @SuppressLint("MissingPermission")
             val requestDiscoverableAction = {
-                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                if (!BluetoothPermissionHelper.hasBluetoothAdvertise(this)) {
+                    val optional = BluetoothPermissionHelper.optionalDiscoverablePermissions()
+                    if (optional.isNotEmpty()) {
+                        discoverablePermLauncher.launch(optional)
+                    }
+                } else {
+                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                    }
+                    runCatching { discoverableLauncher.launch(intent) }
+                    Unit
                 }
-                runCatching { discoverableLauncher.launch(intent) }
-                Unit
             }
 
             ScamBluetoothTheme {
@@ -229,10 +248,9 @@ class MainActivity : ComponentActivity() {
                                     onSelectInput = viewModel::selectInput,
                                     onSelectOutput = viewModel::selectOutput,
                                     onToggleRouting = viewModel::toggleRouting,
-                                    onToggleSpeakerIdentity = viewModel::toggleSpeakerIdentity,
-                                    onToggleMicrophoneIdentity = viewModel::toggleMicrophoneIdentity,
-                                    onConnectSpeakerPeer = viewModel::connectSpeakerToPeer,
-                                    onConnectMicrophonePeer = viewModel::connectMicrophoneToPeer,
+                                    onBridgeDirectionChanged = viewModel::setBridgeDirection,
+                                    onToggleBridgeListening = viewModel::toggleBridgeListening,
+                                    onConnectBridgePeer = viewModel::connectBridgeToPeer,
                                     onGainChanged = viewModel::setGains,
                                     onRequestPermissions = requestPermissionsAction,
                                     onOpenBatterySettings = openBatterySettingsAction,
@@ -250,6 +268,7 @@ class MainActivity : ComponentActivity() {
                                     onBufferPresetChanged = viewModel::setBufferPreset,
                                     onPreferExclusiveChanged = viewModel::setPreferExclusiveAudio,
                                     onDisconnectBehaviorChanged = viewModel::setDisconnectBehavior,
+                                    onBridgeAutoReconnectChanged = viewModel::setBridgeAutoReconnect,
                                     onBackgroundMonitoringChanged = viewModel::setBackgroundMonitoring,
                                     onAutoStartOnBootChanged = viewModel::setAutoStartOnBoot,
                                     onShowTelemetryInNotifChanged = viewModel::setShowTelemetryInNotification,

@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,7 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scambluetooth.app.model.AudioEndpoint
-import com.scambluetooth.app.model.SppBridgeState
+import com.scambluetooth.app.model.BluetoothRoleCapability
+import com.scambluetooth.app.model.RoleAvailability
 import com.scambluetooth.app.model.VirtualIdentityStatus
 import com.scambluetooth.app.service.ScamBluetoothState
 import com.scambluetooth.app.ui.components.StatusBadge
@@ -52,14 +55,14 @@ fun DevicesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Geräte & Profile",
+                        text = "Geräte & Systemrollen",
                         style = MaterialTheme.typography.headlineSmall,
                         color = ScamColors.TextPrimary
                     )
                     Text(
-                        text = "Getrennte Erfassung externer Bluetooth-Geräte & eigener Identitäten",
+                        text = "Echte Bluetooth-Profile, Gerätefähigkeiten & lokale Schnittstellen",
                         style = MaterialTheme.typography.bodySmall,
                         color = ScamColors.TextSecondary
                     )
@@ -75,13 +78,20 @@ fun DevicesScreen(
         }
 
         item {
-            SectionTitle("EIGENE VIRTUELLE SCAMBLUETOOTH-IDENTITÄTEN")
+            SectionTitle("BLUETOOTH-ROLLEN & SYSTEMPRÜFUNG")
+        }
+        items(state.inventory.roleCapabilities, key = { it.role.name }) { capability ->
+            RoleCapabilityCard(capability)
+        }
+
+        item {
+            SectionTitle("SCAMBLUETOOTH SPEAKER & MICROPHONE (SYSTEMROLLEN)")
         }
         item {
-            VirtualDeviceInfoCard(state.speakerIdentity)
+            VirtualIdentityInfoCard(state.inventory.speakerIdentity)
         }
         item {
-            VirtualDeviceInfoCard(state.microphoneIdentity)
+            VirtualIdentityInfoCard(state.inventory.microphoneIdentity)
         }
 
         item {
@@ -89,7 +99,7 @@ fun DevicesScreen(
         }
         if (state.inventory.externalBluetoothSources.isEmpty()) {
             item {
-                EmptySectionHint("Keine aktiven externen Bluetooth-Mikrofone/Quellen (HFP/BLE) erkannt.")
+                EmptySectionHint("Keine aktiven externen Bluetooth-Mikrofone/Quellen (HFP Audio Gateway / LE Audio) erkannt.")
             }
         } else {
             items(state.inventory.externalBluetoothSources, key = { it.id }) { ep ->
@@ -102,7 +112,7 @@ fun DevicesScreen(
         }
         if (state.inventory.externalBluetoothOutputs.isEmpty()) {
             item {
-                EmptySectionHint("Keine verbundenen externen Bluetooth-Lautsprecher/Kopfhörer (A2DP/BLE) erkannt.")
+                EmptySectionHint("Keine verbundenen externen Bluetooth-Lautsprecher/Kopfhörer (A2DP Source / HFP / LE Audio) erkannt.")
             }
         } else {
             items(state.inventory.externalBluetoothOutputs, key = { it.id }) { ep ->
@@ -149,29 +159,105 @@ private fun EmptySectionHint(text: String) {
 }
 
 @Composable
-private fun VirtualDeviceInfoCard(status: VirtualIdentityStatus) {
-    val active = status.sppState == SppBridgeState.CONNECTED
+private fun RoleCapabilityCard(capability: BluetoothRoleCapability) {
+    val badgeColor = roleBadgeColor(capability.availability)
+    val badgeBg = roleBadgeBg(capability.availability)
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = ScamColors.SurfaceGraphite,
         border = BorderStroke(1.dp, ScamColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = status.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ScamColors.TextPrimary
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = capability.role.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ScamColors.TextPrimary
+                    )
+                    Text(
+                        text = capability.role.directionLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScamColors.ElectricBlue
+                    )
+                }
                 StatusBadge(
-                    label = if (active) "Verbunden" else status.sppState.label,
-                    color = if (active) ScamColors.ActiveGreen else ScamColors.ElectricBlue,
-                    backgroundColor = if (active) ScamColors.ActiveGreenSoft else ScamColors.ElectricBlueSoft
+                    label = capability.availability.label,
+                    color = badgeColor,
+                    backgroundColor = badgeBg
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusBadge(
+                    label = if (capability.isPublicApiAccessible) "Öffentliche API" else "System-API (@SystemApi)",
+                    color = if (capability.isPublicApiAccessible) ScamColors.ActiveGreen else ScamColors.WarningAmber,
+                    backgroundColor = if (capability.isPublicApiAccessible) ScamColors.ActiveGreenSoft else ScamColors.WarningAmberSoft
+                )
+                if (capability.isDeviceDependent) {
+                    StatusBadge(
+                        label = "Geräte-/OS-abhängig",
+                        color = ScamColors.TextSecondary,
+                        backgroundColor = ScamColors.SurfaceElevated
+                    )
+                }
+            }
+
+            Text(
+                text = capability.technicalReason,
+                style = MaterialTheme.typography.bodySmall,
+                color = ScamColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun VirtualIdentityInfoCard(status: VirtualIdentityStatus) {
+    val badgeColor = roleBadgeColor(status.availability)
+    val badgeBg = roleBadgeBg(status.availability)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ScamColors.SurfaceGraphite,
+        border = BorderStroke(1.dp, ScamColors.BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!status.canToggle) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Systemrolle gesperrt",
+                            tint = ScamColors.WarningAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = status.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ScamColors.TextPrimary
+                    )
+                }
+                StatusBadge(
+                    label = status.reasonTitle,
+                    color = badgeColor,
+                    backgroundColor = badgeBg
                 )
             }
             Text(
@@ -179,13 +265,31 @@ private fun VirtualDeviceInfoCard(status: VirtualIdentityStatus) {
                 style = MaterialTheme.typography.bodySmall,
                 color = ScamColors.TextSecondary
             )
-            Text(
-                text = "OS-Status: ${status.osNativeSupport.label}",
-                style = MaterialTheme.typography.bodySmall,
-                color = ScamColors.WarningAmber
-            )
+            if (status.reasonDetails.isNotBlank()) {
+                Text(
+                    text = status.reasonDetails,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ScamColors.TextMuted
+                )
+            }
         }
     }
+}
+
+private fun roleBadgeColor(availability: RoleAvailability) = when (availability) {
+    RoleAvailability.AVAILABLE -> ScamColors.ActiveGreen
+    RoleAvailability.SYSTEM_PRIVILEGE_REQUIRED,
+    RoleAvailability.HARDWARE_OR_OS_UNSUPPORTED -> ScamColors.WarningAmber
+    RoleAvailability.BLUETOOTH_DISABLED,
+    RoleAvailability.PERMISSION_MISSING -> ScamColors.ErrorRed
+}
+
+private fun roleBadgeBg(availability: RoleAvailability) = when (availability) {
+    RoleAvailability.AVAILABLE -> ScamColors.ActiveGreenSoft
+    RoleAvailability.SYSTEM_PRIVILEGE_REQUIRED,
+    RoleAvailability.HARDWARE_OR_OS_UNSUPPORTED -> ScamColors.WarningAmberSoft
+    RoleAvailability.BLUETOOTH_DISABLED,
+    RoleAvailability.PERMISSION_MISSING -> ScamColors.ErrorRedSoft
 }
 
 @Composable

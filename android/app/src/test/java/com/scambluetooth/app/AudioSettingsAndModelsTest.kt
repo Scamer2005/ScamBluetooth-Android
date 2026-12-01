@@ -1,5 +1,6 @@
 package com.scambluetooth.app
 
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.BufferPreset
 import com.scambluetooth.app.model.DisconnectBehavior
 import com.scambluetooth.app.model.PermissionStatus
@@ -14,22 +15,30 @@ import org.junit.Test
 class AudioSettingsAndModelsTest {
 
     @Test
-    fun `permission status requires audio, bluetooth connect, and scan`() {
+    fun `permission status requires audio, bluetooth connect, and scan without blocking on advertise`() {
         assertFalse(PermissionStatus().allRequiredGranted)
         assertFalse(
             PermissionStatus(
                 recordAudioGranted = true,
                 bluetoothConnectGranted = true,
-                bluetoothScanGranted = false
+                bluetoothScanGranted = false,
+                bluetoothAdvertiseGranted = true
             ).allRequiredGranted
         )
         assertTrue(
             PermissionStatus(
                 recordAudioGranted = true,
                 bluetoothConnectGranted = true,
-                bluetoothScanGranted = true
+                bluetoothScanGranted = true,
+                bluetoothAdvertiseGranted = false
             ).allRequiredGranted
         )
+    }
+
+    @Test
+    fun `routing modes include dedicated fourth app-to-app bridge mode`() {
+        assertEquals(4, RoutingMode.entries.size)
+        assertTrue(RoutingMode.entries.contains(RoutingMode.APP_TO_APP_BRIDGE))
     }
 
     @Test
@@ -42,9 +51,11 @@ class AudioSettingsAndModelsTest {
     }
 
     @Test
-    fun `default user settings use safe low-latency and auto-reconnect defaults`() {
+    fun `default user settings use safe low-latency and bridge auto-reconnect defaults`() {
         val defaults = UserSettings()
         assertEquals(RoutingMode.PHYSICAL_TO_BLUETOOTH, defaults.lastRoutingMode)
+        assertEquals(BridgeDirection.RECEIVE_FROM_PEER, defaults.bridgeDirection)
+        assertTrue(defaults.bridgeAutoReconnect)
         assertEquals(BufferPreset.LOW, defaults.bufferPreset)
         assertEquals(DisconnectBehavior.AUTO_RECONNECT, defaults.disconnectBehavior)
         assertTrue(defaults.backgroundMonitoringEnabled)

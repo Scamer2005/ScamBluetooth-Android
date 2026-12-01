@@ -8,17 +8,22 @@ enum class RoutingMode(
     BLUETOOTH_TO_PHYSICAL(
         title = "Bluetooth → Physisch",
         shortTitle = "BT → Physisch",
-        description = "Empfängt Bluetooth-Audio (HFP/BLE oder ScamBluetooth Speaker) und gibt es über physische Hardware aus."
+        description = "Leitet Audio von einem externen Bluetooth-Gerät (HFP Audio Gateway / BLE Audio) auf einen physischen Ausgang."
     ),
     BLUETOOTH_TO_BLUETOOTH(
         title = "Bluetooth → Bluetooth",
         shortTitle = "BT → BT",
-        description = "Leitet Audio zwischen zwei getrennten Bluetooth-Endpunkten weiter (z. B. SPP-Bridge zu A2DP-Lautsprecher)."
+        description = "Leitet Audio zwischen zwei getrennten, kompatiblen Bluetooth-Audiogeräten weiter (z. B. BLE Audio)."
     ),
     PHYSICAL_TO_BLUETOOTH(
         title = "Physisch → Bluetooth",
         shortTitle = "Physisch → BT",
-        description = "Nimmt über ein physisches Mikrofon oder USB-Interface auf und sendet an Bluetooth-Ausgabe oder ScamBluetooth Microphone."
+        description = "Nimmt über ein physisches Mikrofon oder USB-Interface auf und sendet per A2DP Source, HFP oder BLE Audio an Bluetooth."
+    ),
+    APP_TO_APP_BRIDGE(
+        title = "App-to-App-Bridge",
+        shortTitle = "App-Bridge",
+        description = "Eigene RFCOMM-Datenverbindung zwischen zwei ScamBluetooth-Installationen (kein Standard-A2DP/HFP-Audioprofil)."
     )
 }
 
@@ -32,17 +37,15 @@ enum class EndpointKind {
     PHYSICAL_OUTPUT,
     BLUETOOTH_EXTERNAL_SOURCE,
     BLUETOOTH_EXTERNAL_OUTPUT,
-    VIRTUAL_SCAMBT_SPEAKER,
-    VIRTUAL_SCAMBT_MICROPHONE
+    BRIDGE_PEER_INPUT,
+    BRIDGE_PEER_OUTPUT
 }
 
 enum class BluetoothProfileType(val label: String) {
-    A2DP("A2DP"),
+    A2DP("A2DP Source"),
     HFP_SCO("HFP/SCO"),
     BLE_AUDIO("BLE Audio"),
-    SPP_BRIDGE("SPP RFCOMM Bridge"),
-    A2DP_SINK_SYSTEM("A2DP Sink (System)"),
-    HFP_CLIENT_SYSTEM("HFP Client (System)")
+    APP_BRIDGE_RFCOMM("RFCOMM App-Bridge")
 }
 
 data class AudioEndpoint(
@@ -56,45 +59,78 @@ data class AudioEndpoint(
     val channelCounts: List<Int> = listOf(1, 2),
     val sampleRates: List<Int> = listOf(48000),
     val isConnected: Boolean = false,
-    val isOwnVirtualIdentity: Boolean = false,
+    val isAppBridge: Boolean = false,
     val transportDescription: String = "",
     val unavailabilityReason: String? = null
 ) {
     val isBluetooth: Boolean
         get() = kind == EndpointKind.BLUETOOTH_EXTERNAL_SOURCE ||
-            kind == EndpointKind.BLUETOOTH_EXTERNAL_OUTPUT ||
-            kind == EndpointKind.VIRTUAL_SCAMBT_SPEAKER ||
-            kind == EndpointKind.VIRTUAL_SCAMBT_MICROPHONE
+            kind == EndpointKind.BLUETOOTH_EXTERNAL_OUTPUT
 
     val isPhysical: Boolean
         get() = kind == EndpointKind.PHYSICAL_INPUT || kind == EndpointKind.PHYSICAL_OUTPUT
 }
 
-enum class OsProfileSupportState(val label: String) {
-    SUPPORTED("Systemprofil verfügbar"),
-    BLOCKED_NO_SYSTEM_PRIVILEGE("Vom Android-OS ohne Root gesperrt"),
-    ADAPTER_DISABLED("Bluetooth deaktiviert"),
-    UNKNOWN("Wird geprüft...")
+enum class BluetoothRole(val title: String, val directionLabel: String) {
+    A2DP_SOURCE("A2DP Source", "Android → Bluetooth-Lautsprecher"),
+    A2DP_SINK("A2DP Sink", "Fremdes Gerät → Android (Lautsprecher-Rolle)"),
+    HFP_AUDIO_GATEWAY("HFP Audio Gateway", "Android ↔ Bluetooth-Headset"),
+    HFP_HANDS_FREE("HFP Hands-Free", "Android als Bluetooth-Freisprecheinrichtung / Mikrofon"),
+    LE_AUDIO("BLE Audio (LE Audio)", "Bidirektionales Low-Energy-Audio (Android 13+)")
 }
 
-enum class SppBridgeState(val label: String) {
-    INACTIVE("Deaktiviert"),
-    LISTENING("Wartet auf Gegenstelle"),
-    CONNECTING("Verbinde..."),
-    CONNECTED("Verbunden"),
-    ERROR("Verbindungsfehler")
+enum class RoleAvailability(val label: String) {
+    AVAILABLE("Verfügbar"),
+    SYSTEM_PRIVILEGE_REQUIRED("Systemrechte erforderlich"),
+    HARDWARE_OR_OS_UNSUPPORTED("Vom Gerät/OS nicht unterstützt"),
+    BLUETOOTH_DISABLED("Bluetooth deaktiviert"),
+    PERMISSION_MISSING("Berechtigung fehlt")
 }
+
+data class BluetoothRoleCapability(
+    val role: BluetoothRole,
+    val availability: RoleAvailability,
+    val isPublicApiAccessible: Boolean,
+    val isDeviceDependent: Boolean,
+    val isActiveNow: Boolean = false,
+    val summary: String,
+    val technicalReason: String
+)
 
 data class VirtualIdentityStatus(
     val isSpeakerIdentity: Boolean,
     val title: String,
+    val mappedRole: BluetoothRole,
     val roleDescription: String,
+    val availability: RoleAvailability = RoleAvailability.SYSTEM_PRIVILEGE_REQUIRED,
+    val canToggle: Boolean = false,
     val enabled: Boolean = false,
-    val osNativeSupport: OsProfileSupportState = OsProfileSupportState.UNKNOWN,
-    val osSupportDetails: String = "",
-    val sppState: SppBridgeState = SppBridgeState.INACTIVE,
+    val reasonTitle: String = "Systemprüfung läuft...",
+    val reasonDetails: String = ""
+)
+
+enum class BridgeDirection(val label: String, val subtitle: String) {
+    RECEIVE_FROM_PEER("Empfangen → Lokal ausgeben", "Empfängt Audio von einer anderen ScamBluetooth-App und gibt es hier aus."),
+    SEND_TO_PEER("Lokal aufnehmen → Senden", "Nimmt Audio hier auf und sendet es an eine andere ScamBluetooth-App.")
+}
+
+enum class AppBridgeState(val label: String) {
+    INACTIVE("Inaktiv"),
+    LISTENING("Empfangsbereit"),
+    CONNECTING("Verbinde..."),
+    CONNECTED("Verbunden"),
+    RECONNECTING("Wiederverbindung..."),
+    ERROR("Verbindungsfehler")
+}
+
+data class AppBridgeStatus(
+    val direction: BridgeDirection = BridgeDirection.RECEIVE_FROM_PEER,
+    val state: AppBridgeState = AppBridgeState.INACTIVE,
+    val enabled: Boolean = false,
     val connectedPeerName: String? = null,
     val connectedPeerAddress: String? = null,
+    val lastPeerAddress: String? = null,
+    val packetsTransferred: Long = 0L,
     val lastError: String? = null
 )
 
@@ -151,7 +187,7 @@ data class AudioTelemetry(
     val inputChannels: Int = 1,
     val outputChannels: Int = 2,
     val bufferFrames: Int = 0,
-    val audioApiLabel: String = "AAudio",
+    val audioApiLabel: String = "Inaktiv",
     val internalInputBusName: String = "ScamBluetooth Input",
     val internalOutputBusName: String = "ScamBluetooth Output"
 )
@@ -160,7 +196,7 @@ data class PermissionStatus(
     val recordAudioGranted: Boolean = false,
     val bluetoothConnectGranted: Boolean = false,
     val bluetoothScanGranted: Boolean = false,
-    val bluetoothAdvertiseGranted: Boolean = false,
+    val bluetoothAdvertiseGranted: Boolean = true,
     val notificationsGranted: Boolean = true,
     val batteryOptimizationIgnored: Boolean = false
 ) {
@@ -172,6 +208,9 @@ data class UserSettings(
     val lastRoutingMode: RoutingMode = RoutingMode.PHYSICAL_TO_BLUETOOTH,
     val preferredInputByMode: Map<RoutingMode, String> = emptyMap(),
     val preferredOutputByMode: Map<RoutingMode, String> = emptyMap(),
+    val bridgeDirection: BridgeDirection = BridgeDirection.RECEIVE_FROM_PEER,
+    val bridgeAutoReconnect: Boolean = true,
+    val bridgeLastPeerAddress: String? = null,
     val sampleRateOption: SampleRateOption = SampleRateOption.AUTO,
     val bufferPreset: BufferPreset = BufferPreset.LOW,
     val preferExclusiveAudio: Boolean = true,

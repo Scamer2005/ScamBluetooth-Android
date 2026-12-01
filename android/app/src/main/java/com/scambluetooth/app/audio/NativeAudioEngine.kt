@@ -30,7 +30,7 @@ data class NativeTelemetrySnapshot(
         val apiLabel = when (audioApiCode) {
             1 -> "AAudio (Oboe)"
             2 -> "OpenSL ES (Oboe)"
-            3 -> "SPP RFCOMM Bridge"
+            3 -> "RFCOMM App-Bridge + Oboe"
             else -> "Inaktiv"
         }
         return AudioTelemetry(
@@ -66,7 +66,8 @@ class NativeAudioEngine {
         outputDeviceId: Int,
         requestedSampleRate: Int,
         burstMultiplier: Int,
-        preferExclusive: Boolean
+        preferExclusive: Boolean,
+        useVoiceCommunication: Boolean = false
     ): Boolean {
         return nativeStart(
             topology.ordinalValue,
@@ -74,7 +75,8 @@ class NativeAudioEngine {
             outputDeviceId,
             requestedSampleRate,
             burstMultiplier,
-            preferExclusive
+            preferExclusive,
+            useVoiceCommunication
         )
     }
 
@@ -116,7 +118,8 @@ class NativeAudioEngine {
         outputDeviceId: Int,
         requestedSampleRate: Int,
         burstMultiplier: Int,
-        preferExclusive: Boolean
+        preferExclusive: Boolean,
+        useVoiceCommunication: Boolean
     ): Boolean
 
     private external fun nativeStop()

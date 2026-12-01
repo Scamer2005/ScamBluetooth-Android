@@ -21,22 +21,16 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.scambluetooth.app.model.AudioEndpoint
 import com.scambluetooth.app.model.BluetoothProfileType
+import com.scambluetooth.app.model.BluetoothRoleCapability
 import com.scambluetooth.app.model.EndpointDirection
 import com.scambluetooth.app.model.EndpointKind
-import com.scambluetooth.app.model.OsProfileSupportState
-import com.scambluetooth.app.model.SppBridgeState
 import com.scambluetooth.app.model.VirtualIdentityStatus
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 data class DeviceInventorySnapshot(
     val bluetoothEnabled: Boolean = false,
@@ -45,24 +39,45 @@ data class DeviceInventorySnapshot(
     val externalBluetoothSources: List<AudioEndpoint> = emptyList(),
     val externalBluetoothOutputs: List<AudioEndpoint> = emptyList(),
     val pairedBluetoothDevices: List<BluetoothDevice> = emptyList(),
-    val virtualSpeakerEndpoint: AudioEndpoint? = null,
-    val virtualMicrophoneEndpoint: AudioEndpoint? = null,
+    val roleCapabilities: List<BluetoothRoleCapability> = emptyList(),
+    val speakerIdentity: VirtualIdentityStatus = BluetoothRoleEvaluator.buildSpeakerIdentity(
+        BluetoothRoleEvaluator.evaluate(
+            SystemBluetoothProbeInput(
+                sdkInt = Build.VERSION.SDK_INT,
+                bluetoothEnabled = false,
+                hasConnectPermission = false,
+                hasPrivilegedPermission = false,
+                isAutomotiveDevice = false,
+                supportsBleHardware = false,
+                adapterSupportedProfiles = null,
+                a2dpSourceProxyConnected = false,
+                headsetProxyConnected = false,
+                leAudioProxyConnected = false,
+                a2dpSinkProxyConnected = false,
+                hfpClientProxyConnected = false
+            )
+        )
+    ),
+    val microphoneIdentity: VirtualIdentityStatus = BluetoothRoleEvaluator.buildMicrophoneIdentity(
+        BluetoothRoleEvaluator.evaluate(
+            SystemBluetoothProbeInput(
+                sdkInt = Build.VERSION.SDK_INT,
+                bluetoothEnabled = false,
+                hasConnectPermission = false,
+                hasPrivilegedPermission = false,
+                isAutomotiveDevice = false,
+                supportsBleHardware = false,
+                adapterSupportedProfiles = null,
+                a2dpSourceProxyConnected = false,
+                headsetProxyConnected = false,
+                leAudioProxyConnected = false,
+                a2dpSinkProxyConnected = false,
+                hfpClientProxyConnected = false
+            )
+        )
+    ),
     val scoAudioConnected: Boolean = false
-) {
-    val allInputs: List<AudioEndpoint>
-        get() = buildList {
-            addAll(physicalInputs)
-            addAll(externalBluetoothSources)
-            virtualSpeakerEndpoint?.let { add(it) }
-        }
-
-    val allOutputs: List<AudioEndpoint>
-        get() = buildList {
-            addAll(physicalOutputs)
-            addAll(externalBluetoothOutputs)
-            virtualMicrophoneEndpoint?.let { add(it) }
-        }
-}
+)
 
 sealed class HardwareConnectionEvent {
     data class DeviceDisconnected(val deviceName: String?, val address: String?) : HardwareConnectionEvent()
@@ -74,15 +89,6 @@ sealed class HardwareConnectionEvent {
 
 class BluetoothDeviceMonitor(private val context: Context) {
 
-    companion object {
-        const val VIRTUAL_SPEAKER_ID = "virtual_scambt_speaker"
-        const val VIRTUAL_MICROPHONE_ID = "virtual_scambt_microphone"
-        private const val PROFILE_A2DP_SINK = 11
-        private const val PROFILE_HEADSET_CLIENT = 16
-        private const val PROFILE_LE_AUDIO = 22
-    }
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? get() = bluetoothManager?.adapter
@@ -93,28 +99,13 @@ class BluetoothDeviceMonitor(private val context: Context) {
     private val _events = MutableSharedFlow<HardwareConnectionEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<HardwareConnectionEvent> = _events.asSharedFlow()
 
-    private val _a2dpSinkSupport = MutableStateFlow(OsProfileSupportState.UNKNOWN)
-    val a2dpSinkSupport: StateFlow<OsProfileSupportState> = _a2dpSinkSupport.asStateFlow()
-
-    private val _hfpClientSupport = MutableStateFlow(OsProfileSupportState.UNKNOWN)
-    val hfpClientSupport: StateFlow<OsProfileSupportState> = _hfpClientSupport.asStateFlow()
-
     private var a2dpProxy: BluetoothA2dp? = null
     private var headsetProxy: BluetoothHeadset? = null
     private var leAudioProxy: BluetoothProfile? = null
+    private var a2dpSinkProxyConnected: Boolean = false
+    private var hfpClientProxyConnected: Boolean = false
     private var scoConnected: Boolean = false
     private var isStarted = false
-
-    private var latestSpeakerVirtualStatus = VirtualIdentityStatus(
-        isSpeakerIdentity = true,
-        title = "ScamBluetooth Speaker",
-        roleDescription = "Empfängt Audio von einem externen Gerät"
-    )
-    private var latestMicVirtualStatus = VirtualIdentityStatus(
-        isSpeakerIdentity = false,
-        title = "ScamBluetooth Microphone",
-        roleDescription = "Sendet Audio an ein externes Gerät"
-    )
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -148,24 +139,26 @@ class BluetoothDeviceMonitor(private val context: Context) {
                     if (enabled) {
                         bindProfileProxies()
                         probeRestrictedSystemProfiles()
+                    } else {
+                        a2dpProxy = null
+                        headsetProxy = null
+                        leAudioProxy = null
+                        a2dpSinkProxyConnected = false
+                        hfpClientProxyConnected = false
                     }
                     refreshDevices()
                 }
 
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = getParcelableDevice(intent)
-                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) {
-                        device?.name
-                    } else null
+                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) device?.name else null
                     _events.tryEmit(HardwareConnectionEvent.DeviceReconnected(name, device?.address))
                     refreshDevices()
                 }
 
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     val device = getParcelableDevice(intent)
-                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) {
-                        device?.name
-                    } else null
+                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) device?.name else null
                     _events.tryEmit(HardwareConnectionEvent.DeviceDisconnected(name, device?.address))
                     refreshDevices()
                 }
@@ -174,9 +167,7 @@ class BluetoothDeviceMonitor(private val context: Context) {
                 BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
                     val device = getParcelableDevice(intent)
-                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) {
-                        device?.name
-                    } else null
+                    val name = if (BluetoothPermissionHelper.hasBluetoothConnect(context)) device?.name else null
                     if (state == BluetoothProfile.STATE_CONNECTED) {
                         _events.tryEmit(HardwareConnectionEvent.DeviceReconnected(name, device?.address))
                     } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
@@ -207,22 +198,14 @@ class BluetoothDeviceMonitor(private val context: Context) {
             when (profile) {
                 BluetoothProfile.A2DP -> a2dpProxy = proxy as? BluetoothA2dp
                 BluetoothProfile.HEADSET -> headsetProxy = proxy as? BluetoothHeadset
-                PROFILE_LE_AUDIO -> leAudioProxy = proxy
-                PROFILE_A2DP_SINK -> {
-                    _a2dpSinkSupport.value = if (hasPrivilegedBtPermission()) {
-                        OsProfileSupportState.SUPPORTED
-                    } else {
-                        OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
-                    }
-                    proxy?.let { bluetoothAdapter?.closeProfileProxy(PROFILE_A2DP_SINK, it) }
+                BluetoothRoleEvaluator.PROFILE_LE_AUDIO -> leAudioProxy = proxy
+                BluetoothRoleEvaluator.PROFILE_A2DP_SINK -> {
+                    a2dpSinkProxyConnected = hasPrivilegedBtPermission() && proxy != null
+                    proxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(profile, it) } }
                 }
-                PROFILE_HEADSET_CLIENT -> {
-                    _hfpClientSupport.value = if (hasPrivilegedBtPermission()) {
-                        OsProfileSupportState.SUPPORTED
-                    } else {
-                        OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
-                    }
-                    proxy?.let { bluetoothAdapter?.closeProfileProxy(PROFILE_HEADSET_CLIENT, it) }
+                BluetoothRoleEvaluator.PROFILE_HEADSET_CLIENT -> {
+                    hfpClientProxyConnected = hasPrivilegedBtPermission() && proxy != null
+                    proxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(profile, it) } }
                 }
             }
             refreshDevices()
@@ -232,7 +215,9 @@ class BluetoothDeviceMonitor(private val context: Context) {
             when (profile) {
                 BluetoothProfile.A2DP -> a2dpProxy = null
                 BluetoothProfile.HEADSET -> headsetProxy = null
-                PROFILE_LE_AUDIO -> leAudioProxy = null
+                BluetoothRoleEvaluator.PROFILE_LE_AUDIO -> leAudioProxy = null
+                BluetoothRoleEvaluator.PROFILE_A2DP_SINK -> a2dpSinkProxyConnected = false
+                BluetoothRoleEvaluator.PROFILE_HEADSET_CLIENT -> hfpClientProxyConnected = false
             }
             refreshDevices()
         }
@@ -272,19 +257,12 @@ class BluetoothDeviceMonitor(private val context: Context) {
         runCatching { context.unregisterReceiver(btBroadcastReceiver) }
         a2dpProxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.A2DP, it) } }
         headsetProxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HEADSET, it) } }
-        leAudioProxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(PROFILE_LE_AUDIO, it) } }
+        leAudioProxy?.let { runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothRoleEvaluator.PROFILE_LE_AUDIO, it) } }
         a2dpProxy = null
         headsetProxy = null
         leAudioProxy = null
-    }
-
-    fun updateVirtualIdentityStatuses(
-        speaker: VirtualIdentityStatus,
-        microphone: VirtualIdentityStatus
-    ) {
-        latestSpeakerVirtualStatus = speaker
-        latestMicVirtualStatus = microphone
-        refreshDevices()
+        a2dpSinkProxyConnected = false
+        hfpClientProxyConnected = false
     }
 
     fun bindProfileProxies() {
@@ -294,43 +272,33 @@ class BluetoothDeviceMonitor(private val context: Context) {
         runCatching { adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP) }
         runCatching { adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { adapter.getProfileProxy(context, profileListener, PROFILE_LE_AUDIO) }
+            runCatching {
+                adapter.getProfileProxy(context, profileListener, BluetoothRoleEvaluator.PROFILE_LE_AUDIO)
+            }
         }
     }
 
     fun probeRestrictedSystemProfiles() {
         val adapter = bluetoothAdapter
-        if (adapter == null || !adapter.isEnabled) {
-            _a2dpSinkSupport.value = OsProfileSupportState.ADAPTER_DISABLED
-            _hfpClientSupport.value = OsProfileSupportState.ADAPTER_DISABLED
+        if (adapter == null || !adapter.isEnabled || !BluetoothPermissionHelper.hasBluetoothConnect(context)) {
+            a2dpSinkProxyConnected = false
+            hfpClientProxyConnected = false
+            refreshDevices()
             return
         }
 
-        if (!hasPrivilegedBtPermission()) {
-            val a2dpBound = runCatching {
-                adapter.getProfileProxy(context, profileListener, PROFILE_A2DP_SINK)
-            }.getOrDefault(false)
-            val hfpClientBound = runCatching {
-                adapter.getProfileProxy(context, profileListener, PROFILE_HEADSET_CLIENT)
-            }.getOrDefault(false)
-
-            if (!a2dpBound) {
-                _a2dpSinkSupport.value = OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
+        if (hasPrivilegedBtPermission()) {
+            runCatching {
+                adapter.getProfileProxy(context, profileListener, BluetoothRoleEvaluator.PROFILE_A2DP_SINK)
             }
-            if (!hfpClientBound) {
-                _hfpClientSupport.value = OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
+            runCatching {
+                adapter.getProfileProxy(context, profileListener, BluetoothRoleEvaluator.PROFILE_HEADSET_CLIENT)
             }
-
-            scope.launch {
-                delay(1200)
-                if (_a2dpSinkSupport.value == OsProfileSupportState.UNKNOWN) {
-                    _a2dpSinkSupport.value = OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
-                }
-                if (_hfpClientSupport.value == OsProfileSupportState.UNKNOWN) {
-                    _hfpClientSupport.value = OsProfileSupportState.BLOCKED_NO_SYSTEM_PRIVILEGE
-                }
-            }
+        } else {
+            a2dpSinkProxyConnected = false
+            hfpClientProxyConnected = false
         }
+        refreshDevices()
     }
 
     @SuppressLint("MissingPermission")
@@ -394,7 +362,7 @@ class BluetoothDeviceMonitor(private val context: Context) {
                     channelCounts = channels,
                     sampleRates = rates,
                     isConnected = true,
-                    isOwnVirtualIdentity = false,
+                    isAppBridge = false,
                     transportDescription = profiles.joinToString(" / ") { it.label }
                 )
             }
@@ -439,7 +407,7 @@ class BluetoothDeviceMonitor(private val context: Context) {
                     channelCounts = channels,
                     sampleRates = rates,
                     isConnected = true,
-                    isOwnVirtualIdentity = false,
+                    isAppBridge = false,
                     transportDescription = profiles.joinToString(" / ") { it.label }
                 )
             }
@@ -502,69 +470,32 @@ class BluetoothDeviceMonitor(private val context: Context) {
             }
         }
 
-        val virtualSpeakerConnected =
-            latestSpeakerVirtualStatus.enabled && latestSpeakerVirtualStatus.sppState == SppBridgeState.CONNECTED
-        val speakerUnavailability = when {
-            !btEnabled -> "Bluetooth ist deaktiviert."
-            !latestSpeakerVirtualStatus.enabled ->
-                "Aktiviere \"ScamBluetooth Speaker\" oben auf dem Dashboard (SPP-Bridge)."
-            latestSpeakerVirtualStatus.sppState != SppBridgeState.CONNECTED ->
-                "Warte auf gekoppelte Gegenstelle über ScamBluetooth Speaker (SPP RFCOMM)."
-            else -> null
-        }
-
-        val virtualSpeaker = AudioEndpoint(
-            id = VIRTUAL_SPEAKER_ID,
-            name = "ScamBluetooth Speaker (Virtueller Empfänger)",
-            kind = EndpointKind.VIRTUAL_SCAMBT_SPEAKER,
-            direction = EndpointDirection.INPUT,
-            bluetoothAddress = latestSpeakerVirtualStatus.connectedPeerAddress,
-            supportedProfiles = setOf(BluetoothProfileType.SPP_BRIDGE),
-            channelCounts = listOf(2, 1),
-            sampleRates = listOf(48000, 44100),
-            isConnected = virtualSpeakerConnected,
-            isOwnVirtualIdentity = true,
-            transportDescription = if (virtualSpeakerConnected) {
-                "SPP-Bridge verbunden mit ${latestSpeakerVirtualStatus.connectedPeerName ?: "Gegenstelle"}"
-            } else {
-                "SPP-Bridge (A2DP Sink ohne Root gesperrt)"
-            },
-            unavailabilityReason = speakerUnavailability
-        )
-
-        val virtualMicConnected =
-            latestMicVirtualStatus.enabled && latestMicVirtualStatus.sppState == SppBridgeState.CONNECTED
-        val micUnavailability = when {
-            !btEnabled -> "Bluetooth ist deaktiviert."
-            !latestMicVirtualStatus.enabled ->
-                "Aktiviere \"ScamBluetooth Microphone\" oben auf dem Dashboard (SPP-Bridge)."
-            latestMicVirtualStatus.sppState != SppBridgeState.CONNECTED ->
-                "Warte auf gekoppelte Gegenstelle über ScamBluetooth Microphone (SPP RFCOMM)."
-            else -> null
-        }
-
-        val virtualMicrophone = AudioEndpoint(
-            id = VIRTUAL_MICROPHONE_ID,
-            name = "ScamBluetooth Microphone (Virtueller Sender)",
-            kind = EndpointKind.VIRTUAL_SCAMBT_MICROPHONE,
-            direction = EndpointDirection.OUTPUT,
-            bluetoothAddress = latestMicVirtualStatus.connectedPeerAddress,
-            supportedProfiles = setOf(BluetoothProfileType.SPP_BRIDGE),
-            channelCounts = listOf(2, 1),
-            sampleRates = listOf(48000, 44100),
-            isConnected = virtualMicConnected,
-            isOwnVirtualIdentity = true,
-            transportDescription = if (virtualMicConnected) {
-                "SPP-Bridge verbunden mit ${latestMicVirtualStatus.connectedPeerName ?: "Gegenstelle"}"
-            } else {
-                "SPP-Bridge (HFP Client ohne Root gesperrt)"
-            },
-            unavailabilityReason = micUnavailability
-        )
-
         val bonded = if (btEnabled && hasConnectPerm) {
             runCatching { adapter?.bondedDevices?.toList().orEmpty() }.getOrDefault(emptyList())
         } else emptyList()
+
+        val supportedProfiles = if (btEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { adapter?.supportedProfiles?.toSet() }.getOrNull()
+        } else null
+
+        val probeInput = SystemBluetoothProbeInput(
+            sdkInt = Build.VERSION.SDK_INT,
+            bluetoothEnabled = btEnabled,
+            hasConnectPermission = hasConnectPerm,
+            hasPrivilegedPermission = hasPrivilegedBtPermission(),
+            isAutomotiveDevice = context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE),
+            supportsBleHardware = context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE),
+            adapterSupportedProfiles = supportedProfiles,
+            a2dpSourceProxyConnected = a2dpProxy != null,
+            headsetProxyConnected = headsetProxy != null,
+            leAudioProxyConnected = leAudioProxy != null,
+            a2dpSinkProxyConnected = a2dpSinkProxyConnected,
+            hfpClientProxyConnected = hfpClientProxyConnected
+        )
+
+        val roleCapabilities = BluetoothRoleEvaluator.evaluate(probeInput)
+        val speakerIdentity = BluetoothRoleEvaluator.buildSpeakerIdentity(roleCapabilities)
+        val microphoneIdentity = BluetoothRoleEvaluator.buildMicrophoneIdentity(roleCapabilities)
 
         _inventory.value = DeviceInventorySnapshot(
             bluetoothEnabled = btEnabled,
@@ -573,19 +504,20 @@ class BluetoothDeviceMonitor(private val context: Context) {
             externalBluetoothSources = extBtSources.values.toList(),
             externalBluetoothOutputs = extBtOutputs.values.toList(),
             pairedBluetoothDevices = bonded,
-            virtualSpeakerEndpoint = virtualSpeaker,
-            virtualMicrophoneEndpoint = virtualMicrophone,
+            roleCapabilities = roleCapabilities,
+            speakerIdentity = speakerIdentity,
+            microphoneIdentity = microphoneIdentity,
             scoAudioConnected = scoConnected
         )
     }
 
-    fun prepareBluetoothAudioRouting(input: AudioEndpoint, output: AudioEndpoint) {
+    fun prepareBluetoothAudioRouting(input: AudioEndpoint, output: AudioEndpoint): Boolean {
         val needsSco = input.supportedProfiles.contains(BluetoothProfileType.HFP_SCO) ||
             output.supportedProfiles.contains(BluetoothProfileType.HFP_SCO)
 
         if (!needsSco) {
             clearBluetoothAudioRouting()
-            return
+            return false
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -609,6 +541,7 @@ class BluetoothDeviceMonitor(private val context: Context) {
                 audioManager.startBluetoothSco()
             }
         }
+        return true
     }
 
     fun clearBluetoothAudioRouting() {

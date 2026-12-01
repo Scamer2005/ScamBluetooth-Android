@@ -1,5 +1,6 @@
 package com.scambluetooth.app.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.scambluetooth.app.MainActivity
@@ -41,11 +43,19 @@ class AudioRoutingForegroundService : Service() {
     private var stateObserverJob: Job? = null
     private lateinit var coordinator: ScamBluetoothCoordinator
     private lateinit var notificationManager: NotificationManager
+    private var routingWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         coordinator = (application as ScamBluetoothApplication).coordinator
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        routingWakeLock = pm?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "ScamBluetooth::AudioRoutingWakeLock"
+        )?.apply {
+            setReferenceCounted(false)
+        }
         createNotificationChannel()
         coordinator.deviceMonitor.start()
         coordinator.onServiceStartedStateChanged(true)
@@ -55,6 +65,7 @@ class AudioRoutingForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_ROUTING -> {
+                releaseWakeLock()
                 coordinator.stopRouting(userInitiated = true)
                 if (!coordinator.state.value.settings.backgroundMonitoringEnabled) {
                     shutdownSelf()
@@ -63,6 +74,7 @@ class AudioRoutingForegroundService : Service() {
             }
 
             ACTION_STOP_SERVICE -> {
+                releaseWakeLock()
                 coordinator.stopRouting(userInitiated = true)
                 shutdownSelf()
                 return START_NOT_STICKY
@@ -79,6 +91,7 @@ class AudioRoutingForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseWakeLock()
         stateObserverJob?.cancel()
         serviceScope.cancel()
         coordinator.onServiceStartedStateChanged(false)
@@ -86,6 +99,7 @@ class AudioRoutingForegroundService : Service() {
     }
 
     private fun shutdownSelf() {
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         coordinator.onServiceStartedStateChanged(false)
         stopSelf()
@@ -96,11 +110,33 @@ class AudioRoutingForegroundService : Service() {
         stateObserverJob = serviceScope.launch {
             var lastNotifyMs = 0L
             coordinator.state.collect { st ->
+                if (st.serviceStatus == ServiceStatus.ROUTING_ACTIVE) {
+                    acquireWakeLock()
+                } else {
+                    releaseWakeLock()
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastNotifyMs >= 900L || st.serviceStatus != ServiceStatus.ROUTING_ACTIVE) {
                     lastNotifyMs = now
                     promoteToForeground(st)
                 }
+            }
+        }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        runCatching {
+            if (routingWakeLock?.isHeld == false) {
+                routingWakeLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (routingWakeLock?.isHeld == true) {
+                routingWakeLock?.release()
             }
         }
     }
@@ -125,7 +161,9 @@ class AudioRoutingForegroundService : Service() {
     private fun computeForegroundServiceType(state: ScamBluetoothState): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
         var type = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            BluetoothPermissionHelper.hasBluetoothConnect(this)
+        ) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
         if (state.serviceStatus == ServiceStatus.ROUTING_ACTIVE) {
@@ -192,8 +230,9 @@ class AudioRoutingForegroundService : Service() {
             ServiceStatus.RECONNECTING -> state.statusBanner ?: "Warte auf Bluetooth-Gerät..."
             ServiceStatus.ERROR -> state.errorMessage ?: "Audio-Routing gestoppt"
             else -> {
-                val btCount = state.inventory.externalBluetoothSources.size + state.inventory.externalBluetoothOutputs.size
-                "Verbunden überwachte BT-Endpunkte: $btCount"
+                val btCount = (state.inventory.externalBluetoothSources + state.inventory.externalBluetoothOutputs)
+                    .distinctBy { it.bluetoothAddress ?: it.id }.size
+                "Überwachte externe BT-Geräte: $btCount"
             }
         }
 

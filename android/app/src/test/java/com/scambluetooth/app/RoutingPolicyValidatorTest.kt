@@ -3,6 +3,7 @@ package com.scambluetooth.app
 import com.scambluetooth.app.domain.RoutingPolicyValidator
 import com.scambluetooth.app.model.AudioEndpoint
 import com.scambluetooth.app.model.BluetoothProfileType
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.EndpointDirection
 import com.scambluetooth.app.model.EndpointKind
 import com.scambluetooth.app.model.RoutingMode
@@ -53,46 +54,36 @@ class RoutingPolicyValidatorTest {
         isConnected = connected
     )
 
-    private fun virtualSpeaker(connected: Boolean = true) = AudioEndpoint(
-        id = "virtual_scambt_speaker",
-        name = "ScamBluetooth Speaker",
-        kind = EndpointKind.VIRTUAL_SCAMBT_SPEAKER,
+    private fun bridgePeerInput(connected: Boolean = true) = AudioEndpoint(
+        id = "bridge_peer_in",
+        name = "App-Bridge Empfänger",
+        kind = EndpointKind.BRIDGE_PEER_INPUT,
         direction = EndpointDirection.INPUT,
         bluetoothAddress = if (connected) "11:22:33:44:55:66" else null,
-        supportedProfiles = setOf(BluetoothProfileType.SPP_BRIDGE),
+        supportedProfiles = setOf(BluetoothProfileType.APP_BRIDGE_RFCOMM),
         isConnected = connected,
-        isOwnVirtualIdentity = true,
-        unavailabilityReason = if (connected) null else "Warte auf Gegenstelle"
+        isAppBridge = true,
+        unavailabilityReason = if (connected) null else "Keine App-to-App-Bridge-Gegenstelle verbunden"
     )
 
-    private fun virtualMic(connected: Boolean = true) = AudioEndpoint(
-        id = "virtual_scambt_microphone",
-        name = "ScamBluetooth Microphone",
-        kind = EndpointKind.VIRTUAL_SCAMBT_MICROPHONE,
+    private fun bridgePeerOutput(connected: Boolean = true) = AudioEndpoint(
+        id = "bridge_peer_out",
+        name = "App-Bridge Sender",
+        kind = EndpointKind.BRIDGE_PEER_OUTPUT,
         direction = EndpointDirection.OUTPUT,
         bluetoothAddress = if (connected) "11:22:33:44:55:77" else null,
-        supportedProfiles = setOf(BluetoothProfileType.SPP_BRIDGE),
+        supportedProfiles = setOf(BluetoothProfileType.APP_BRIDGE_RFCOMM),
         isConnected = connected,
-        isOwnVirtualIdentity = true,
-        unavailabilityReason = if (connected) null else "Warte auf Gegenstelle"
+        isAppBridge = true,
+        unavailabilityReason = if (connected) null else "Keine App-to-App-Bridge-Gegenstelle verbunden"
     )
 
     @Test
     fun `physical to bluetooth A2DP is valid`() {
         val result = RoutingPolicyValidator.validate(
-            RoutingMode.PHYSICAL_TO_BLUETOOTH,
-            physicalMic(),
-            btA2dpSpeaker()
-        )
-        assertTrue(result.isValid)
-    }
-
-    @Test
-    fun `physical to virtual microphone SPP bridge is valid when connected`() {
-        val result = RoutingPolicyValidator.validate(
-            RoutingMode.PHYSICAL_TO_BLUETOOTH,
-            physicalMic(),
-            virtualMic(connected = true)
+            mode = RoutingMode.PHYSICAL_TO_BLUETOOTH,
+            input = physicalMic(),
+            output = btA2dpSpeaker()
         )
         assertTrue(result.isValid)
     }
@@ -100,30 +91,33 @@ class RoutingPolicyValidatorTest {
     @Test
     fun `bluetooth to physical with HFP SCO mic is valid`() {
         val result = RoutingPolicyValidator.validate(
-            RoutingMode.BLUETOOTH_TO_PHYSICAL,
-            btScoSource(),
-            physicalSpeaker()
+            mode = RoutingMode.BLUETOOTH_TO_PHYSICAL,
+            input = btScoSource(),
+            output = physicalSpeaker()
         )
         assertTrue(result.isValid)
+        assertNotNull(result.warningMessage)
     }
 
     @Test
     fun `bluetooth to bluetooth rejects classic SCO plus classic A2DP`() {
         val result = RoutingPolicyValidator.validate(
-            RoutingMode.BLUETOOTH_TO_BLUETOOTH,
-            btScoSource("AA:BB:CC:11:22:33"),
-            btA2dpSpeaker("DD:EE:FF:44:55:66")
+            mode = RoutingMode.BLUETOOTH_TO_BLUETOOTH,
+            input = btScoSource("AA:BB:CC:11:22:33"),
+            output = btA2dpSpeaker("DD:EE:FF:44:55:66")
         )
         assertFalse(result.isValid)
         assertNotNull(result.blockingReason)
     }
 
     @Test
-    fun `bluetooth to bluetooth allows virtual SPP speaker to external A2DP speaker`() {
+    fun `bluetooth to bluetooth allows two distinct LE audio devices`() {
+        val bleIn = btScoSource("AA:BB:CC:11:22:33").copy(supportedProfiles = setOf(BluetoothProfileType.BLE_AUDIO))
+        val bleOut = btA2dpSpeaker("DD:EE:FF:44:55:66").copy(supportedProfiles = setOf(BluetoothProfileType.BLE_AUDIO))
         val result = RoutingPolicyValidator.validate(
-            RoutingMode.BLUETOOTH_TO_BLUETOOTH,
-            virtualSpeaker(connected = true),
-            btA2dpSpeaker("DD:EE:FF:44:55:66")
+            mode = RoutingMode.BLUETOOTH_TO_BLUETOOTH,
+            input = bleIn,
+            output = bleOut
         )
         assertTrue(result.isValid)
     }
@@ -134,21 +128,66 @@ class RoutingPolicyValidatorTest {
         val bleIn = btScoSource(mac).copy(supportedProfiles = setOf(BluetoothProfileType.BLE_AUDIO))
         val bleOut = btA2dpSpeaker(mac).copy(supportedProfiles = setOf(BluetoothProfileType.BLE_AUDIO))
         val result = RoutingPolicyValidator.validate(
-            RoutingMode.BLUETOOTH_TO_BLUETOOTH,
-            bleIn,
-            bleOut
+            mode = RoutingMode.BLUETOOTH_TO_BLUETOOTH,
+            input = bleIn,
+            output = bleOut
         )
         assertFalse(result.isValid)
     }
 
     @Test
-    fun `disconnected virtual speaker is blocked cleanly`() {
-        val result = RoutingPolicyValidator.validate(
-            RoutingMode.BLUETOOTH_TO_PHYSICAL,
-            virtualSpeaker(connected = false),
-            physicalSpeaker()
+    fun `app bridge endpoints are strictly blocked in standard bluetooth modes`() {
+        val res1 = RoutingPolicyValidator.validate(
+            mode = RoutingMode.BLUETOOTH_TO_PHYSICAL,
+            input = bridgePeerInput(connected = true),
+            output = physicalSpeaker()
         )
-        assertFalse(result.isValid)
-        assertNotNull(result.blockingReason)
+        assertFalse(res1.isValid)
+
+        val res2 = RoutingPolicyValidator.validate(
+            mode = RoutingMode.PHYSICAL_TO_BLUETOOTH,
+            input = physicalMic(),
+            output = bridgePeerOutput(connected = true)
+        )
+        assertFalse(res2.isValid)
+    }
+
+    @Test
+    fun `app bridge mode validates receive and send directions cleanly`() {
+        val receiveValid = RoutingPolicyValidator.validate(
+            mode = RoutingMode.APP_TO_APP_BRIDGE,
+            input = bridgePeerInput(connected = true),
+            output = physicalSpeaker(),
+            bridgeDirection = BridgeDirection.RECEIVE_FROM_PEER
+        )
+        assertTrue(receiveValid.isValid)
+
+        val sendValid = RoutingPolicyValidator.validate(
+            mode = RoutingMode.APP_TO_APP_BRIDGE,
+            input = physicalMic(),
+            output = bridgePeerOutput(connected = true),
+            bridgeDirection = BridgeDirection.SEND_TO_PEER
+        )
+        assertTrue(sendValid.isValid)
+    }
+
+    @Test
+    fun `app bridge mode rejects bridge to bridge loopback and disconnected peers`() {
+        val loopback = RoutingPolicyValidator.validate(
+            mode = RoutingMode.APP_TO_APP_BRIDGE,
+            input = bridgePeerInput(connected = true),
+            output = bridgePeerOutput(connected = true),
+            bridgeDirection = BridgeDirection.RECEIVE_FROM_PEER
+        )
+        assertFalse(loopback.isValid)
+
+        val disconnected = RoutingPolicyValidator.validate(
+            mode = RoutingMode.APP_TO_APP_BRIDGE,
+            input = bridgePeerInput(connected = false),
+            output = physicalSpeaker(),
+            bridgeDirection = BridgeDirection.RECEIVE_FROM_PEER
+        )
+        assertFalse(disconnected.isValid)
+        assertNotNull(disconnected.blockingReason)
     }
 }

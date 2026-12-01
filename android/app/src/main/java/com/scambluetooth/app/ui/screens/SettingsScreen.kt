@@ -40,6 +40,7 @@ fun SettingsScreen(
     onBufferPresetChanged: (BufferPreset) -> Unit,
     onPreferExclusiveChanged: (Boolean) -> Unit,
     onDisconnectBehaviorChanged: (DisconnectBehavior) -> Unit,
+    onBridgeAutoReconnectChanged: (Boolean) -> Unit,
     onBackgroundMonitoringChanged: (Boolean) -> Unit,
     onAutoStartOnBootChanged: (Boolean) -> Unit,
     onShowTelemetryInNotifChanged: (Boolean) -> Unit,
@@ -110,6 +111,13 @@ fun SettingsScreen(
                         onClick = { onDisconnectBehaviorChanged(behavior) }
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                SwitchOptionRow(
+                    title = "App-to-App-Bridge automatisch neu verbinden",
+                    subtitle = "Stellt RFCOMM-Verbindungen zur letzten bekannten Gegenstelle mit Backoff wieder her.",
+                    checked = settings.bridgeAutoReconnect,
+                    onCheckedChange = onBridgeAutoReconnectChanged
+                )
             }
         }
 

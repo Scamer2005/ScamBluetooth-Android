@@ -20,12 +20,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.scambluetooth.app.domain.RoutingPolicyValidator
 import com.scambluetooth.app.model.AudioEndpoint
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.EndpointDirection
 import com.scambluetooth.app.model.RoutingMode
 import com.scambluetooth.app.model.ServiceStatus
 import com.scambluetooth.app.service.ScamBluetoothState
+import com.scambluetooth.app.ui.components.AppToAppBridgeCard
+import com.scambluetooth.app.ui.components.BluetoothIdentityRolesCard
 import com.scambluetooth.app.ui.components.EndpointSelectorCard
 import com.scambluetooth.app.ui.components.InternalAudioBusCard
 import com.scambluetooth.app.ui.components.LiveTelemetryCard
@@ -33,7 +35,6 @@ import com.scambluetooth.app.ui.components.ModeSelectorCard
 import com.scambluetooth.app.ui.components.PermissionOnboardingCard
 import com.scambluetooth.app.ui.components.StatusBadge
 import com.scambluetooth.app.ui.components.TransportControlBar
-import com.scambluetooth.app.ui.components.VirtualIdentitiesCard
 import com.scambluetooth.app.ui.theme.ScamColors
 
 @Composable
@@ -44,10 +45,9 @@ fun DashboardScreen(
     onSelectInput: (AudioEndpoint) -> Unit,
     onSelectOutput: (AudioEndpoint) -> Unit,
     onToggleRouting: () -> Unit,
-    onToggleSpeakerIdentity: (Boolean) -> Unit,
-    onToggleMicrophoneIdentity: (Boolean) -> Unit,
-    onConnectSpeakerPeer: (BluetoothDevice) -> Unit,
-    onConnectMicrophonePeer: (BluetoothDevice) -> Unit,
+    onBridgeDirectionChanged: (BridgeDirection) -> Unit,
+    onToggleBridgeListening: (Boolean) -> Unit,
+    onConnectBridgePeer: (BluetoothDevice) -> Unit,
     onGainChanged: (Float, Float) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -56,12 +56,9 @@ fun DashboardScreen(
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val allowedInputs = state.inventory.allInputs.filter {
-        RoutingPolicyValidator.isInputAllowedForMode(state.selectedMode, it)
-    }
-    val allowedOutputs = state.inventory.allOutputs.filter {
-        RoutingPolicyValidator.isOutputAllowedForMode(state.selectedMode, it)
-    }
+    val allowedInputs = state.availableInputsForMode
+    val allowedOutputs = state.availableOutputsForMode
+    val isBridgeMode = state.selectedMode == RoutingMode.APP_TO_APP_BRIDGE
 
     val showOnboarding = !state.permissions.allRequiredGranted ||
         (!state.settings.onboardingDismissed && !state.permissions.batteryOptimizationIgnored)
@@ -97,34 +94,62 @@ fun DashboardScreen(
                         onModeSelected = onSelectMode
                     )
                 }
-                item {
-                    EndpointSelectorCard(
-                        title = "Input (Audioquelle)",
-                        direction = EndpointDirection.INPUT,
-                        selectedEndpoint = state.selectedInput,
-                        availableEndpoints = allowedInputs,
-                        onEndpointSelected = onSelectInput
-                    )
+                if (isBridgeMode) {
+                    item {
+                        AppToAppBridgeCard(
+                            bridgeStatus = state.bridgeStatus,
+                            pairedDevices = state.inventory.pairedBluetoothDevices,
+                            onDirectionChanged = onBridgeDirectionChanged,
+                            onToggleListening = onToggleBridgeListening,
+                            onConnectPeer = onConnectBridgePeer,
+                            onRequestDiscoverable = onRequestDiscoverable
+                        )
+                    }
+                    if (state.settings.bridgeDirection == BridgeDirection.SEND_TO_PEER) {
+                        item {
+                            EndpointSelectorCard(
+                                title = "Lokaler Input (an Bridge senden)",
+                                direction = EndpointDirection.INPUT,
+                                selectedEndpoint = state.selectedInput,
+                                availableEndpoints = allowedInputs,
+                                onEndpointSelected = onSelectInput
+                            )
+                        }
+                    } else {
+                        item {
+                            EndpointSelectorCard(
+                                title = "Lokaler Output (von Bridge wiedergeben)",
+                                direction = EndpointDirection.OUTPUT,
+                                selectedEndpoint = state.selectedOutput,
+                                availableEndpoints = allowedOutputs,
+                                onEndpointSelected = onSelectOutput
+                            )
+                        }
+                    }
+                } else {
+                    item {
+                        EndpointSelectorCard(
+                            title = "Input (Audioquelle)",
+                            direction = EndpointDirection.INPUT,
+                            selectedEndpoint = state.selectedInput,
+                            availableEndpoints = allowedInputs,
+                            onEndpointSelected = onSelectInput
+                        )
+                    }
+                    item {
+                        EndpointSelectorCard(
+                            title = "Output (Audioausgang)",
+                            direction = EndpointDirection.OUTPUT,
+                            selectedEndpoint = state.selectedOutput,
+                            availableEndpoints = allowedOutputs,
+                            onEndpointSelected = onSelectOutput
+                        )
+                    }
                 }
                 item {
-                    EndpointSelectorCard(
-                        title = "Output (Audioausgang)",
-                        direction = EndpointDirection.OUTPUT,
-                        selectedEndpoint = state.selectedOutput,
-                        availableEndpoints = allowedOutputs,
-                        onEndpointSelected = onSelectOutput
-                    )
-                }
-                item {
-                    VirtualIdentitiesCard(
-                        speaker = state.speakerIdentity,
-                        microphone = state.microphoneIdentity,
-                        pairedDevices = state.inventory.pairedBluetoothDevices,
-                        onToggleSpeaker = onToggleSpeakerIdentity,
-                        onToggleMicrophone = onToggleMicrophoneIdentity,
-                        onConnectSpeakerPeer = onConnectSpeakerPeer,
-                        onConnectMicrophonePeer = onConnectMicrophonePeer,
-                        onRequestDiscoverable = onRequestDiscoverable
+                    BluetoothIdentityRolesCard(
+                        speaker = state.inventory.speakerIdentity,
+                        microphone = state.inventory.microphoneIdentity
                     )
                 }
             }
@@ -149,7 +174,6 @@ fun DashboardScreen(
                 item {
                     LiveTelemetryCard(
                         telemetry = state.telemetry,
-                        serviceStatus = state.serviceStatus,
                         compactMeters = state.settings.compactMeters,
                         inputGain = state.settings.inputGain,
                         outputGain = state.settings.outputGain,
@@ -189,23 +213,57 @@ fun DashboardScreen(
                     onModeSelected = onSelectMode
                 )
             }
-            item {
-                EndpointSelectorCard(
-                    title = "Input (Audioquelle)",
-                    direction = EndpointDirection.INPUT,
-                    selectedEndpoint = state.selectedInput,
-                    availableEndpoints = allowedInputs,
-                    onEndpointSelected = onSelectInput
-                )
-            }
-            item {
-                EndpointSelectorCard(
-                    title = "Output (Audioausgang)",
-                    direction = EndpointDirection.OUTPUT,
-                    selectedEndpoint = state.selectedOutput,
-                    availableEndpoints = allowedOutputs,
-                    onEndpointSelected = onSelectOutput
-                )
+            if (isBridgeMode) {
+                item {
+                    AppToAppBridgeCard(
+                        bridgeStatus = state.bridgeStatus,
+                        pairedDevices = state.inventory.pairedBluetoothDevices,
+                        onDirectionChanged = onBridgeDirectionChanged,
+                        onToggleListening = onToggleBridgeListening,
+                        onConnectPeer = onConnectBridgePeer,
+                        onRequestDiscoverable = onRequestDiscoverable
+                    )
+                }
+                if (state.settings.bridgeDirection == BridgeDirection.SEND_TO_PEER) {
+                    item {
+                        EndpointSelectorCard(
+                            title = "Lokaler Input (an Bridge senden)",
+                            direction = EndpointDirection.INPUT,
+                            selectedEndpoint = state.selectedInput,
+                            availableEndpoints = allowedInputs,
+                            onEndpointSelected = onSelectInput
+                        )
+                    }
+                } else {
+                    item {
+                        EndpointSelectorCard(
+                            title = "Lokaler Output (von Bridge wiedergeben)",
+                            direction = EndpointDirection.OUTPUT,
+                            selectedEndpoint = state.selectedOutput,
+                            availableEndpoints = allowedOutputs,
+                            onEndpointSelected = onSelectOutput
+                        )
+                    }
+                }
+            } else {
+                item {
+                    EndpointSelectorCard(
+                        title = "Input (Audioquelle)",
+                        direction = EndpointDirection.INPUT,
+                        selectedEndpoint = state.selectedInput,
+                        availableEndpoints = allowedInputs,
+                        onEndpointSelected = onSelectInput
+                    )
+                }
+                item {
+                    EndpointSelectorCard(
+                        title = "Output (Audioausgang)",
+                        direction = EndpointDirection.OUTPUT,
+                        selectedEndpoint = state.selectedOutput,
+                        availableEndpoints = allowedOutputs,
+                        onEndpointSelected = onSelectOutput
+                    )
+                }
             }
             item {
                 TransportControlBar(
@@ -222,7 +280,6 @@ fun DashboardScreen(
             item {
                 LiveTelemetryCard(
                     telemetry = state.telemetry,
-                    serviceStatus = state.serviceStatus,
                     compactMeters = state.settings.compactMeters,
                     inputGain = state.settings.inputGain,
                     outputGain = state.settings.outputGain,
@@ -231,15 +288,9 @@ fun DashboardScreen(
                 )
             }
             item {
-                VirtualIdentitiesCard(
-                    speaker = state.speakerIdentity,
-                    microphone = state.microphoneIdentity,
-                    pairedDevices = state.inventory.pairedBluetoothDevices,
-                    onToggleSpeaker = onToggleSpeakerIdentity,
-                    onToggleMicrophone = onToggleMicrophoneIdentity,
-                    onConnectSpeakerPeer = onConnectSpeakerPeer,
-                    onConnectMicrophonePeer = onConnectMicrophonePeer,
-                    onRequestDiscoverable = onRequestDiscoverable
+                BluetoothIdentityRolesCard(
+                    speaker = state.inventory.speakerIdentity,
+                    microphone = state.inventory.microphoneIdentity
                 )
             }
             item {

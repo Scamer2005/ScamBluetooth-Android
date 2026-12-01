@@ -24,7 +24,8 @@ Java_com_scambluetooth_app_audio_NativeAudioEngine_nativeStart(
     jint outputDeviceId,
     jint requestedSampleRate,
     jint burstMultiplier,
-    jboolean preferExclusive
+    jboolean preferExclusive,
+    jboolean useVoiceCommunication
 ) {
     if (!gEngine) {
         gEngine = std::make_unique<scambluetooth::AudioEngine>();
@@ -35,7 +36,8 @@ Java_com_scambluetooth_app_audio_NativeAudioEngine_nativeStart(
         outputDeviceId,
         requestedSampleRate,
         burstMultiplier,
-        static_cast<bool>(preferExclusive)
+        static_cast<bool>(preferExclusive),
+        static_cast<bool>(useVoiceCommunication)
     ));
 }
 

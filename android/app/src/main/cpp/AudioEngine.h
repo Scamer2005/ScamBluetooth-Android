@@ -45,7 +45,8 @@ public:
         int32_t outputDeviceId,
         int32_t requestedSampleRate,
         int32_t burstMultiplier,
-        bool preferExclusive
+        bool preferExclusive,
+        bool useVoiceCommunication
     );
 
     void stop();
@@ -105,10 +106,12 @@ private:
         bool isInput_;
     };
 
+    void stopInternal();
     void handleInputFrames(const float* data, int32_t numFrames, int32_t channels, int32_t sampleRate);
     void handleOutputFrames(float* data, int32_t numFrames, int32_t channels, int32_t sampleRate);
     void updateMeters(const float* data, int32_t numFrames, int32_t channels, bool isInput) noexcept;
     void updateLatencyMetrics() noexcept;
+    void resetResamplerState() noexcept;
 
     std::mutex lifecycleMutex_;
     std::shared_ptr<oboe::AudioStream> inputStream_;
@@ -150,8 +153,11 @@ private:
     std::atomic<int64_t> xrunCount_{0};
 
     double resamplePhase_ = 0.0;
-    float lastSampleL_ = 0.0f;
-    float lastSampleR_ = 0.0f;
+    float currSampleL_ = 0.0f;
+    float currSampleR_ = 0.0f;
+    float nextSampleL_ = 0.0f;
+    float nextSampleR_ = 0.0f;
+    bool resamplerPrimed_ = false;
 };
 
 }  // namespace scambluetooth

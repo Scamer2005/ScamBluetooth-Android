@@ -6,15 +6,19 @@ import android.content.Intent
 import android.os.Build
 import com.scambluetooth.app.audio.EngineTopology
 import com.scambluetooth.app.audio.NativeAudioEngine
+import com.scambluetooth.app.bluetooth.AppToAppBridgeManager
 import com.scambluetooth.app.bluetooth.BluetoothDeviceMonitor
 import com.scambluetooth.app.bluetooth.BluetoothPermissionHelper
 import com.scambluetooth.app.bluetooth.DeviceInventorySnapshot
 import com.scambluetooth.app.bluetooth.HardwareConnectionEvent
-import com.scambluetooth.app.bluetooth.VirtualIdentitySppManager
 import com.scambluetooth.app.data.SettingsRepository
 import com.scambluetooth.app.domain.RoutingPolicyValidator
+import com.scambluetooth.app.model.AppBridgeState
+import com.scambluetooth.app.model.AppBridgeStatus
 import com.scambluetooth.app.model.AudioEndpoint
 import com.scambluetooth.app.model.AudioTelemetry
+import com.scambluetooth.app.model.BluetoothProfileType
+import com.scambluetooth.app.model.BridgeDirection
 import com.scambluetooth.app.model.DisconnectBehavior
 import com.scambluetooth.app.model.EndpointKind
 import com.scambluetooth.app.model.PermissionStatus
@@ -22,7 +26,6 @@ import com.scambluetooth.app.model.RoutingMode
 import com.scambluetooth.app.model.RoutingValidationResult
 import com.scambluetooth.app.model.ServiceStatus
 import com.scambluetooth.app.model.UserSettings
-import com.scambluetooth.app.model.VirtualIdentityStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,17 +46,10 @@ data class ScamBluetoothState(
     val selectedMode: RoutingMode = RoutingMode.PHYSICAL_TO_BLUETOOTH,
     val selectedInput: AudioEndpoint? = null,
     val selectedOutput: AudioEndpoint? = null,
+    val availableInputsForMode: List<AudioEndpoint> = emptyList(),
+    val availableOutputsForMode: List<AudioEndpoint> = emptyList(),
     val validation: RoutingValidationResult = RoutingValidationResult(isValid = false),
-    val speakerIdentity: VirtualIdentityStatus = VirtualIdentityStatus(
-        isSpeakerIdentity = true,
-        title = "ScamBluetooth Speaker",
-        roleDescription = "Empfängt Audio von gekoppeltem Gerät (SPP RFCOMM Bridge)"
-    ),
-    val microphoneIdentity: VirtualIdentityStatus = VirtualIdentityStatus(
-        isSpeakerIdentity = false,
-        title = "ScamBluetooth Microphone",
-        roleDescription = "Überträgt Audio an gekoppeltes Gerät (SPP RFCOMM Bridge)"
-    ),
+    val bridgeStatus: AppBridgeStatus = AppBridgeStatus(),
     val telemetry: AudioTelemetry = AudioTelemetry(),
     val serviceStatus: ServiceStatus = ServiceStatus.IDLE,
     val serviceRunning: Boolean = false,
@@ -70,7 +66,7 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
     val settingsRepository = SettingsRepository(appContext)
     val audioEngine = NativeAudioEngine()
     val deviceMonitor = BluetoothDeviceMonitor(appContext)
-    val sppManager = VirtualIdentitySppManager(appContext, audioEngine)
+    val bridgeManager = AppToAppBridgeManager(appContext, audioEngine)
 
     private val _state = MutableStateFlow(ScamBluetoothState())
     val state: StateFlow<ScamBluetoothState> = _state.asStateFlow()
@@ -87,17 +83,41 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
             combine(
                 settingsRepository.settingsFlow,
                 deviceMonitor.inventory,
-                sppManager.speakerStatus,
-                sppManager.microphoneStatus
-            ) { settings, inventory, speaker, mic ->
-                Quadruple(settings, inventory, speaker, mic)
-            }.collect { (settings, inventory, speaker, mic) ->
+                bridgeManager.status
+            ) { settings, inventory, bridge ->
+                Triple(settings, inventory, bridge)
+            }.collect { (settings, inventory, bridge) ->
+                bridgeManager.configurePreferences(
+                    direction = settings.bridgeDirection,
+                    autoReconnect = settings.bridgeAutoReconnect,
+                    lastPeerAddress = settings.bridgeLastPeerAddress
+                )
+
                 val mode = settings.lastRoutingMode
-                val allowedInputs = inventory.allInputs.filter {
-                    RoutingPolicyValidator.isInputAllowedForMode(mode, it)
+                val allInputs = buildList {
+                    addAll(inventory.physicalInputs)
+                    addAll(inventory.externalBluetoothSources)
+                    if (mode == RoutingMode.APP_TO_APP_BRIDGE &&
+                        settings.bridgeDirection == BridgeDirection.RECEIVE_FROM_PEER
+                    ) {
+                        add(bridgeManager.buildBridgeInputEndpoint())
+                    }
                 }
-                val allowedOutputs = inventory.allOutputs.filter {
-                    RoutingPolicyValidator.isOutputAllowedForMode(mode, it)
+                val allOutputs = buildList {
+                    addAll(inventory.physicalOutputs)
+                    addAll(inventory.externalBluetoothOutputs)
+                    if (mode == RoutingMode.APP_TO_APP_BRIDGE &&
+                        settings.bridgeDirection == BridgeDirection.SEND_TO_PEER
+                    ) {
+                        add(bridgeManager.buildBridgeOutputEndpoint())
+                    }
+                }
+
+                val allowedInputs = allInputs.filter {
+                    RoutingPolicyValidator.isInputAllowedForMode(mode, it, settings.bridgeDirection)
+                }
+                val allowedOutputs = allOutputs.filter {
+                    RoutingPolicyValidator.isOutputAllowedForMode(mode, it, settings.bridgeDirection)
                 }
 
                 val prefInId = settings.preferredInputByMode[mode]
@@ -114,9 +134,22 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
                     ?: allowedOutputs.firstOrNull { it.isConnected && it.id != resolvedIn?.id }
                     ?: allowedOutputs.firstOrNull()
 
-                val validation = RoutingPolicyValidator.validate(mode, resolvedIn, resolvedOut)
+                val validation = RoutingPolicyValidator.validate(
+                    mode = mode,
+                    input = resolvedIn,
+                    output = resolvedOut,
+                    bridgeDirection = settings.bridgeDirection
+                )
 
                 audioEngine.setGains(settings.inputGain, settings.outputGain)
+
+                if (bridge.connectedPeerAddress != null &&
+                    bridge.connectedPeerAddress != settings.bridgeLastPeerAddress
+                ) {
+                    scope.launch {
+                        settingsRepository.setBridgeLastPeerAddress(bridge.connectedPeerAddress)
+                    }
+                }
 
                 _state.value = _state.value.copy(
                     settings = settings,
@@ -124,31 +157,12 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
                     selectedMode = mode,
                     selectedInput = resolvedIn,
                     selectedOutput = resolvedOut,
+                    availableInputsForMode = allowedInputs,
+                    availableOutputsForMode = allowedOutputs,
                     validation = validation,
-                    speakerIdentity = speaker,
-                    microphoneIdentity = mic
+                    bridgeStatus = bridge
                 )
             }
-        }
-
-        scope.launch {
-            combine(
-                deviceMonitor.a2dpSinkSupport,
-                deviceMonitor.hfpClientSupport
-            ) { a2dp, hfp -> a2dp to hfp }
-                .collect { (a2dp, hfp) ->
-                    sppManager.updateOsSupportStates(a2dp, hfp)
-                }
-        }
-
-        scope.launch {
-            combine(
-                sppManager.speakerStatus,
-                sppManager.microphoneStatus
-            ) { spk, mic -> spk to mic }
-                .collect { (spk, mic) ->
-                    deviceMonitor.updateVirtualIdentityStatuses(spk, mic)
-                }
         }
 
         scope.launch {
@@ -178,8 +192,7 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
     }
 
     fun selectMode(mode: RoutingMode) {
-        val wasRunning = isRoutingActiveFlag
-        if (wasRunning) {
+        if (isRoutingActiveFlag) {
             stopRouting(userInitiated = true)
         }
         scope.launch {
@@ -215,26 +228,35 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
         }
     }
 
-    fun toggleSpeakerIdentity(enabled: Boolean) {
-        sppManager.setSpeakerEnabled(enabled)
-        if (enabled && _state.value.settings.backgroundMonitoringEnabled) {
-            launchForegroundService(AudioRoutingForegroundService.ACTION_START_MONITORING)
+    fun setBridgeDirection(direction: BridgeDirection) {
+        if (isRoutingActiveFlag && _state.value.selectedMode == RoutingMode.APP_TO_APP_BRIDGE) {
+            stopRouting(userInitiated = true)
+        }
+        scope.launch {
+            _state.value = _state.value.copy(selectedInput = null, selectedOutput = null)
+            settingsRepository.setBridgeDirection(direction)
         }
     }
 
-    fun toggleMicrophoneIdentity(enabled: Boolean) {
-        sppManager.setMicrophoneEnabled(enabled)
-        if (enabled && _state.value.settings.backgroundMonitoringEnabled) {
-            launchForegroundService(AudioRoutingForegroundService.ACTION_START_MONITORING)
+    fun toggleBridgeListening(enabled: Boolean) {
+        if (enabled) {
+            bridgeManager.startListening(_state.value.settings.bridgeDirection)
+            if (_state.value.settings.backgroundMonitoringEnabled) {
+                launchForegroundService(AudioRoutingForegroundService.ACTION_START_MONITORING)
+            }
+        } else {
+            if (isRoutingActiveFlag && _state.value.selectedMode == RoutingMode.APP_TO_APP_BRIDGE) {
+                stopRouting(userInitiated = true)
+            }
+            bridgeManager.stopBridge()
         }
     }
 
-    fun connectVirtualSpeakerToPeer(device: BluetoothDevice) {
-        sppManager.connectSpeakerToPeer(device)
-    }
-
-    fun connectVirtualMicrophoneToPeer(device: BluetoothDevice) {
-        sppManager.connectMicrophoneToPeer(device)
+    fun connectBridgeToPeer(device: BluetoothDevice) {
+        bridgeManager.connectToPeer(device, _state.value.settings.bridgeDirection)
+        if (_state.value.settings.backgroundMonitoringEnabled) {
+            launchForegroundService(AudioRoutingForegroundService.ACTION_START_MONITORING)
+        }
     }
 
     fun startRouting(): Boolean {
@@ -261,7 +283,6 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
         lastWantedOutputId = output.id
 
         launchForegroundService(AudioRoutingForegroundService.ACTION_START_ROUTING)
-
         return startEngineInternal(input, output, current.settings)
     }
 
@@ -287,10 +308,10 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
         settings: UserSettings
     ): Boolean {
         audioEngine.stop()
-        deviceMonitor.prepareBluetoothAudioRouting(input, output)
+        val usesVoiceComm = deviceMonitor.prepareBluetoothAudioRouting(input, output)
 
-        val inputIsBridge = input.kind == EndpointKind.VIRTUAL_SCAMBT_SPEAKER
-        val outputIsBridge = output.kind == EndpointKind.VIRTUAL_SCAMBT_MICROPHONE
+        val inputIsBridge = input.kind == EndpointKind.BRIDGE_PEER_INPUT
+        val outputIsBridge = output.kind == EndpointKind.BRIDGE_PEER_OUTPUT
 
         val topology = when {
             inputIsBridge && outputIsBridge -> EngineTopology.BRIDGE_TO_BRIDGE
@@ -305,7 +326,8 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
             outputDeviceId = output.audioDeviceId,
             requestedSampleRate = settings.sampleRateOption.hz,
             burstMultiplier = settings.bufferPreset.burstMultiplier,
-            preferExclusive = settings.preferExclusiveAudio
+            preferExclusive = settings.preferExclusiveAudio,
+            useVoiceCommunication = usesVoiceComm
         )
 
         if (!started) {
@@ -363,7 +385,7 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
 
     fun stopAllBackgroundServices() {
         stopRouting(userInitiated = true)
-        sppManager.shutdownAll()
+        bridgeManager.stopBridge()
         stopForegroundService()
     }
 
@@ -402,8 +424,11 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
     private fun handleHardwareEvent(event: HardwareConnectionEvent) {
         when (event) {
             is HardwareConnectionEvent.BluetoothAdapterToggled -> {
-                if (!event.enabled && isRoutingActiveFlag) {
-                    handleUnexpectedStreamStop("Bluetooth wurde deaktiviert.")
+                if (!event.enabled) {
+                    if (isRoutingActiveFlag) {
+                        handleUnexpectedStreamStop("Bluetooth wurde deaktiviert.")
+                    }
+                    bridgeManager.stopBridge()
                 }
             }
 
@@ -429,6 +454,12 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
             }
 
             is HardwareConnectionEvent.DeviceReconnected -> {
+                if (_state.value.settings.bridgeAutoReconnect &&
+                    _state.value.bridgeStatus.enabled &&
+                    _state.value.bridgeStatus.state == AppBridgeState.RECONNECTING
+                ) {
+                    bridgeManager.tryAutoReconnectLastPeer()
+                }
                 attemptAutoReconnectIfPending()
             }
 
@@ -488,12 +519,16 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
         val wantedInId = current.pendingReconnectInputId ?: return
         val wantedOutId = current.pendingReconnectOutputId ?: return
 
-        val inv = deviceMonitor.inventory.value
-        val inEp = inv.allInputs.firstOrNull { it.id == wantedInId && it.isConnected }
-        val outEp = inv.allOutputs.firstOrNull { it.id == wantedOutId && it.isConnected }
+        val inEp = current.availableInputsForMode.firstOrNull { it.id == wantedInId && it.isConnected }
+        val outEp = current.availableOutputsForMode.firstOrNull { it.id == wantedOutId && it.isConnected }
 
         if (inEp != null && outEp != null) {
-            val validation = RoutingPolicyValidator.validate(current.selectedMode, inEp, outEp)
+            val validation = RoutingPolicyValidator.validate(
+                mode = current.selectedMode,
+                input = inEp,
+                output = outEp,
+                bridgeDirection = current.settings.bridgeDirection
+            )
             if (validation.isValid) {
                 scope.launch {
                     val settings = settingsRepository.settingsFlow.first()
@@ -522,11 +557,4 @@ class ScamBluetoothCoordinator(private val appContext: Context) {
         }
         runCatching { appContext.startService(intent) }
     }
-
-    private data class Quadruple<A, B, C, D>(
-        val first: A,
-        val second: B,
-        val third: C,
-        val fourth: D
-    )
 }
