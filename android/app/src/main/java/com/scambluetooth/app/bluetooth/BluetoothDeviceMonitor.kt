@@ -475,8 +475,8 @@ class BluetoothDeviceMonitor(private val context: Context) {
             runCatching { adapter?.bondedDevices?.toList().orEmpty() }.getOrDefault(emptyList())
         } else emptyList()
 
-        val supportedProfiles = if (btEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            buildSet {
+        val supportedProfiles: Set<Int>? = if (btEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            buildSet<Int> {
                 if (a2dpProxy != null) add(BluetoothRoleEvaluator.PROFILE_A2DP)
                 if (headsetProxy != null) add(BluetoothRoleEvaluator.PROFILE_HEADSET)
                 if (a2dpSinkProxyConnected) add(BluetoothRoleEvaluator.PROFILE_A2DP_SINK)
