@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -475,7 +476,18 @@ class BluetoothDeviceMonitor(private val context: Context) {
         } else emptyList()
 
         val supportedProfiles = if (btEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { adapter?.supportedProfiles?.toSet() }.getOrNull()
+            buildSet {
+                if (a2dpProxy != null) add(BluetoothRoleEvaluator.PROFILE_A2DP)
+                if (headsetProxy != null) add(BluetoothRoleEvaluator.PROFILE_HEADSET)
+                if (a2dpSinkProxyConnected) add(BluetoothRoleEvaluator.PROFILE_A2DP_SINK)
+                if (hfpClientProxyConnected) add(BluetoothRoleEvaluator.PROFILE_HEADSET_CLIENT)
+                val leAudioStatus = runCatching {
+                    adapter?.isLeAudioSupported() ?: BluetoothStatusCodes.FEATURE_NOT_SUPPORTED
+                }.getOrDefault(BluetoothStatusCodes.FEATURE_NOT_SUPPORTED)
+                if (leAudioStatus == BluetoothStatusCodes.FEATURE_SUPPORTED || leAudioProxy != null) {
+                    add(BluetoothRoleEvaluator.PROFILE_LE_AUDIO)
+                }
+            }
         } else null
 
         val probeInput = SystemBluetoothProbeInput(
